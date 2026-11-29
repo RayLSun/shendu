@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -99,8 +100,36 @@ func (s *Store) CreateTask(ctx context.Context, actor domain.Actor, req domain.C
 			return domain.Task{}, fmt.Errorf("create subtask: %w", err)
 		}
 	}
+	seenDependencies := make(map[string]struct{})
+	for _, dependencyID := range req.Dependencies {
+		dependencyID = strings.TrimSpace(dependencyID)
+		if dependencyID == "" {
+			continue
+		}
+		if dependencyID == task.ID {
+			return domain.Task{}, fmt.Errorf("%w: task cannot depend on itself", ErrConflict)
+		}
+		if _, duplicate := seenDependencies[dependencyID]; duplicate {
+			continue
+		}
+		if _, err := getTask(ctx, tx, s.workspaceID, dependencyID); err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return domain.Task{}, fmt.Errorf("%w: dependency %s does not exist", ErrConflict, dependencyID)
+			}
+			return domain.Task{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO task_dependencies (workspace_id, task_id, depends_on_id, created_at)
+			VALUES (?, ?, ?, ?)`, s.workspaceID, task.ID, dependencyID, now); err != nil {
+			return domain.Task{}, fmt.Errorf("create task dependency: %w", err)
+		}
+		seenDependencies[dependencyID] = struct{}{}
+	}
 
-	payload := map[string]any{"task_id": task.ID, "title": task.Title, "district": task.District, "scale": task.Scale}
+	payload := map[string]any{
+		"task_id": task.ID, "title": task.Title, "district": task.District, "scale": task.Scale,
+		"dependencies": req.Dependencies,
+	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO events (id, workspace_id, task_id, actor_type, actor_id, type, payload, request_id, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,

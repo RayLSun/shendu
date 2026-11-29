@@ -1,4 +1,4 @@
-import { Html, OrbitControls, Stars } from '@react-three/drei'
+import { Html, Line, OrbitControls, Stars } from '@react-three/drei'
 import { Canvas, useFrame } from '@react-three/fiber'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
@@ -9,6 +9,8 @@ interface CitySceneProps {
   city: City
   visibleDistricts: Set<string>
   selectedId?: string
+  statusFilter: 'all' | CityBuildingType['status']
+  searchIds: string[]
   onSelect: (building?: CityBuildingType) => void
 }
 
@@ -411,18 +413,20 @@ function BuildingModel({ building, accent }: ModelProps) {
 function CityBuilding({
   building,
   selected,
+  searched,
   showLabel,
   onSelect,
 }: {
   building: CityBuildingType
   selected: boolean
+  searched: boolean
   showLabel: boolean
   onSelect: (building?: CityBuildingType) => void
 }) {
   const [hovered, setHovered] = useState(false)
   const district = districtOf(building)
   const status = statusOf(building)
-  const labelVisible = showLabel || hovered || selected || building.is_landmark
+  const labelVisible = showLabel || hovered || selected || searched || building.is_landmark
 
   useEffect(() => {
     document.body.style.cursor = hovered ? 'pointer' : ''
@@ -450,21 +454,60 @@ function CityBuilding({
       </mesh>
       <BuildingModel building={building} accent={district.color} />
       <StatusBeacon status={building.status} y={building.height + 5.5} />
-      {selected && (
+      {(selected || searched) && (
         <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.12, 0]}>
           <ringGeometry args={[Math.max(building.width, building.depth) * 0.72, Math.max(building.width, building.depth) * 0.82, 40]} />
-          <meshBasicMaterial color={status.color} transparent opacity={0.8} side={THREE.DoubleSide} />
+          <meshBasicMaterial color={searched && !selected ? district.color : status.color} transparent opacity={0.8} side={THREE.DoubleSide} />
         </mesh>
       )}
       {labelVisible && (
         <Html center position={[0, building.height + 8.6, 0]} zIndexRange={[40, 0]} style={{ pointerEvents: 'none' }}>
-          <div className={`building-label ${selected ? 'is-selected' : ''}`} style={{ '--status-color': status.color } as React.CSSProperties}>
+          <div className={`building-label ${selected ? 'is-selected' : ''} ${searched ? 'is-searched' : ''}`} style={{ '--status-color': status.color } as React.CSSProperties}>
             <span className="building-label__symbol">{status.symbol}</span>
             <span>{building.title}</span>
             <small>{district.name} · {building.progress}%</small>
           </div>
         </Html>
       )}
+    </group>
+  )
+}
+
+function DependencyRoads({ buildings }: { buildings: CityBuildingType[] }) {
+  const byID = useMemo(() => new Map(buildings.map((building) => [building.id, building])), [buildings])
+  const roads = useMemo(() => {
+    const result: { key: string; points: [number, number, number][]; color: string }[] = []
+    for (const building of buildings) {
+      for (const dependencyID of building.dependencies ?? []) {
+        const dependency = byID.get(dependencyID)
+        if (!dependency || dependency.id === building.id) continue
+        result.push({
+          key: `${dependency.id}->${building.id}`,
+          points: [
+            [dependency.x, 0.35, dependency.z],
+            [building.x, 0.35, building.z],
+          ],
+          color: districtOf(dependency).color,
+        })
+      }
+    }
+    return result
+  }, [buildings, byID])
+
+  return (
+    <group>
+      {roads.map((road) => (
+        <Line
+          key={road.key}
+          points={road.points}
+          color={road.color}
+          lineWidth={1.15}
+          transparent
+          opacity={0.34}
+          depthWrite={false}
+          raycast={() => null}
+        />
+      ))}
     </group>
   )
 }
@@ -521,10 +564,15 @@ function Palace() {
   )
 }
 
-function World({ city, visibleDistricts, selectedId, onSelect }: CitySceneProps) {
-  const visible = city.buildings.filter((building) => visibleDistricts.has(building.district))
+function World({ city, visibleDistricts, selectedId, statusFilter, searchIds, onSelect }: CitySceneProps) {
+  const visible = city.buildings.filter((building) => {
+    const districtVisible = visibleDistricts.has(building.district)
+    const statusVisible = statusFilter === 'all' || building.status === statusFilter
+    return districtVisible && statusVisible
+  })
   const radius = Math.max(180, ...city.buildings.map((building) => Math.hypot(building.x, building.z) + Math.max(building.width, building.depth)))
   const showAllLabels = visible.length <= 10
+  const searched = useMemo(() => new Set(searchIds), [searchIds])
 
   return (
     <>
@@ -547,11 +595,13 @@ function World({ city, visibleDistricts, selectedId, onSelect }: CitySceneProps)
       <Stars radius={radius * 3} depth={70} count={500} factor={2.2} saturation={0} fade speed={0.25} />
       <Ground radius={radius} />
       <Palace />
+      <DependencyRoads buildings={visible} />
       {visible.map((building) => (
         <CityBuilding
           key={building.id}
           building={building}
           selected={selectedId === building.id}
+          searched={searched.has(building.id)}
           showLabel={showAllLabels}
           onSelect={onSelect}
         />
@@ -569,7 +619,7 @@ function World({ city, visibleDistricts, selectedId, onSelect }: CitySceneProps)
   )
 }
 
-export default function CityScene({ city, visibleDistricts, selectedId, onSelect }: CitySceneProps) {
+export default function CityScene({ city, visibleDistricts, selectedId, statusFilter, searchIds, onSelect }: CitySceneProps) {
   const radius = Math.max(160, ...city.buildings.map((building) => Math.hypot(building.x, building.z) + 40))
   const cameraPosition: [number, number, number] = [radius * 0.78, radius * 0.95, radius * 1.16]
 
@@ -581,7 +631,14 @@ export default function CityScene({ city, visibleDistricts, selectedId, onSelect
       gl={{ antialias: true, powerPreference: 'high-performance' }}
       onPointerMissed={() => onSelect(undefined)}
     >
-      <World city={city} visibleDistricts={visibleDistricts} selectedId={selectedId} onSelect={onSelect} />
+      <World
+        city={city}
+        visibleDistricts={visibleDistricts}
+        selectedId={selectedId}
+        statusFilter={statusFilter}
+        searchIds={searchIds}
+        onSelect={onSelect}
+      />
     </Canvas>
   )
 }

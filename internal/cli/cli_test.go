@@ -134,3 +134,14 @@ func TestPersonalizeGuideUsesCurrentExecutable(t *testing.T) {
 		t.Fatalf("personalized guide still contains unresolved shendu command: %s", got)
 	}
 }
+
+func TestDefaultDBPathUsesConfigDir(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("SHENDU_CONFIG_DIR", configDir)
+	t.Setenv("SHENDU_DB", "")
+	got := defaultDBPath()
+	want := filepath.Join(configDir, "shendu.db")
+	if got != want {
+		t.Fatalf("defaultDBPath() = %q, want %q", got, want)
+	}
+}

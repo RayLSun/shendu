@@ -28,6 +28,7 @@ var schemaFS embed.FS
 
 type Store struct {
 	db          *sql.DB
+	path        string
 	workspaceID string
 	ownerID     string
 }
@@ -66,12 +67,21 @@ func Open(path string) (*Store, error) {
 	if path != ":memory:" {
 		_ = os.Chmod(path, 0o600)
 	}
-	return &Store{db: db}, nil
+	return &Store{db: db, path: path}, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
 
 func (s *Store) DB() *sql.DB { return s.db }
+
+func (s *Store) Path() string { return s.path }
+
+func (s *Store) DataDir() string {
+	if s.path == "" || s.path == ":memory:" {
+		return ""
+	}
+	return filepath.Dir(s.path)
+}
 
 func (s *Store) WorkspaceID() string { return s.workspaceID }
 func (s *Store) OwnerID() string     { return s.ownerID }

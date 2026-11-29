@@ -164,3 +164,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_events_request_id
 CREATE INDEX IF NOT EXISTS idx_decisions_task_created ON decisions(task_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_artifacts_task_created ON artifacts(task_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_handoffs_task_created ON handoffs(task_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS task_dependencies (
+    workspace_id  TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    task_id       TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    depends_on_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    created_at    TIMESTAMP NOT NULL,
+    PRIMARY KEY (workspace_id, task_id, depends_on_id),
+    CHECK (task_id <> depends_on_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_task_dependencies_depends_on
+    ON task_dependencies(workspace_id, depends_on_id);

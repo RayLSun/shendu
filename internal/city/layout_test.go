@@ -3,6 +3,7 @@ package city
 import (
 	"fmt"
 	"math"
+	"reflect"
 	"testing"
 	"time"
 
@@ -108,5 +109,87 @@ func TestLandmarkUsesLandmarkTower(t *testing.T) {
 	}
 	if result.Buildings[0].Floors != 6 {
 		t.Fatalf("floors = %d", result.Buildings[0].Floors)
+	}
+}
+
+func TestDependencyEdgesAreNormalized(t *testing.T) {
+	task := domain.Task{
+		ID: "main", Title: "主任务", Status: domain.TaskStatusActive,
+		District: "technology", CreatedAt: time.Now(),
+	}
+	result := BuildWithDependencies([]domain.Task{task}, nil, map[string][]string{
+		"main": {"dep-c", "dep-a", "dep-c", "", "main", "dep-b", "dep-a"},
+	})
+	got := result.Buildings[0].Dependencies
+	want := []string{"dep-a", "dep-b", "dep-c"}
+	if len(got) != len(want) {
+		t.Fatalf("dependencies = %v, want %v", got, want)
+	}
+	for index := range want {
+		if got[index] != want[index] {
+			t.Fatalf("dependencies = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestEmptyDependenciesAreOmitted(t *testing.T) {
+	task := domain.Task{
+		ID: "empty", Title: "空依赖", Status: domain.TaskStatusReady,
+		District: "research", CreatedAt: time.Now(),
+	}
+	result := BuildWithDependencies([]domain.Task{task}, nil, map[string][]string{
+		"empty": {"", "empty"},
+	})
+	if len(result.Buildings[0].Dependencies) != 0 {
+		t.Fatalf("dependencies = %v, want none", result.Buildings[0].Dependencies)
+	}
+}
+
+func TestBuildIsCompletelyDeterministic(t *testing.T) {
+	base := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
+	tasks := make([]domain.Task, 0, 24)
+	dependencies := make(map[string][]string)
+	for i := 0; i < 24; i++ {
+		id := fmt.Sprintf("det-%02d", i)
+		tasks = append(tasks, domain.Task{
+			ID: id, Title: fmt.Sprintf("Deterministic %02d", i),
+			Status: domain.TaskStatusActive, District: []string{"technology", "research", "content", "private", "storage"}[i%5],
+			Scale: []string{"small", "standard", "large"}[i%3], Progress: i * 3,
+			CreatedAt: base.Add(time.Duration(i) * time.Minute),
+		})
+		if i > 0 {
+			dependencies[id] = []string{fmt.Sprintf("det-%02d", i-1), fmt.Sprintf("det-%02d", i-1)}
+		}
+	}
+
+	first := BuildWithDependencies(tasks, nil, dependencies)
+	for run := 0; run < 5; run++ {
+		next := BuildWithDependencies(tasks, nil, dependencies)
+		if !reflect.DeepEqual(first, next) {
+			t.Fatalf("run %d differs from first deterministic layout", run)
+		}
+	}
+}
+
+func TestBuildingRoadClearance(t *testing.T) {
+	base := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	tasks := make([]domain.Task, 0, 90)
+	for i := 0; i < 90; i++ {
+		tasks = append(tasks, domain.Task{
+			ID: fmt.Sprintf("road-%02d", i), Title: fmt.Sprintf("Road %02d", i),
+			Status: domain.TaskStatusReview, District: "storage",
+			Scale:     []string{"small", "standard", "large", "landmark"}[i%4],
+			CreatedAt: base.Add(time.Duration(i) * time.Second),
+		})
+	}
+	result := Build(tasks, nil)
+	for i := range result.Buildings {
+		for j := i + 1; j < len(result.Buildings); j++ {
+			a, b := result.Buildings[i], result.Buildings[j]
+			gap := rectGap(a.X, a.Z, a.Width, a.Depth, b.X, b.Z, b.Width, b.Depth)
+			if gap+0.001 < roadGap {
+				t.Fatalf("buildings %s and %s have road gap %.3f, want at least %.3f", a.ID, b.ID, gap, roadGap)
+			}
+		}
 	}
 }

@@ -41,6 +41,13 @@ type footprint struct {
 // move an existing building. The hash only selects candidate lots; collision
 // probing never reorders existing buildings.
 func Build(tasks []domain.Task, floorCounts map[string]int) domain.City {
+	return BuildWithDependencies(tasks, floorCounts, nil)
+}
+
+// BuildWithDependencies is Build plus semantic task dependency edges. The
+// dependency map is kept as an explicit input so city generation never queries
+// storage and remains deterministic in tests and future consumers.
+func BuildWithDependencies(tasks []domain.Task, floorCounts map[string]int, dependencyMap map[string][]string) domain.City {
 	ordered := append([]domain.Task(nil), tasks...)
 	sort.SliceStable(ordered, func(i, j int) bool {
 		left := ordered[i].CreatedAt
@@ -69,7 +76,7 @@ func Build(tasks []domain.Task, floorCounts map[string]int) domain.City {
 	for _, task := range ordered {
 		fp := footprintFor(task)
 		x, z := findLot(task, fp, placed)
-		dependencies := dependencyIDs(task)
+		dependencies := normalizeDependencies(task.ID, dependencyMap[task.ID])
 		placed = append(placed, domain.CityTask{
 			ID:           task.ID,
 			Title:        task.Title,
@@ -191,11 +198,21 @@ func rectGap(x1, z1, w1, d1, x2, z2, w2, d2 float64) float64 {
 	return math.Hypot(dx, dz)
 }
 
-func dependencyIDs(task domain.Task) []string {
-	// Dependency edges will be added to the domain model after the first
-	// vertical slice. Keeping the field in the city contract avoids a breaking
-	// frontend change when roads learn to follow task dependencies.
-	return nil
+func normalizeDependencies(taskID string, dependencies []string) []string {
+	seen := make(map[string]struct{}, len(dependencies))
+	result := make([]string, 0, len(dependencies))
+	for _, dependency := range dependencies {
+		if dependency == "" || dependency == taskID {
+			continue
+		}
+		if _, exists := seen[dependency]; exists {
+			continue
+		}
+		seen[dependency] = struct{}{}
+		result = append(result, dependency)
+	}
+	sort.Strings(result)
+	return result
 }
 
 func clamp(value int) int {

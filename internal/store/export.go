@@ -37,6 +37,7 @@ func (s *Store) ExportWorkspace(ctx context.Context) (domain.ExportPackage, erro
 		Decisions:     make([]domain.Decision, 0),
 		Artifacts:     make([]domain.Artifact, 0),
 		Handoffs:      make([]domain.Handoff, 0),
+		Dependencies:  make([]domain.TaskDependency, 0),
 	}
 
 	for _, task := range tasks {
@@ -76,6 +77,12 @@ func (s *Store) ExportWorkspace(ctx context.Context) (domain.ExportPackage, erro
 		}
 		pkg.Handoffs = append(pkg.Handoffs, handoffs...)
 	}
+
+	dependencies, err := s.ListDependencies(ctx)
+	if err != nil {
+		return domain.ExportPackage{}, err
+	}
+	pkg.Dependencies = dependencies
 	return pkg, nil
 }
 
@@ -153,6 +160,7 @@ func (s *Store) ImportWorkspace(ctx context.Context, pkg domain.ExportPackage) e
 		`DELETE FROM handoffs WHERE workspace_id = ?`,
 		`DELETE FROM executions WHERE workspace_id = ?`,
 		`DELETE FROM subtasks WHERE workspace_id = ?`,
+		`DELETE FROM task_dependencies WHERE workspace_id = ?`,
 		`DELETE FROM tasks WHERE workspace_id = ?`,
 		`DELETE FROM agents WHERE workspace_id = ?`,
 	} {
@@ -202,6 +210,16 @@ func (s *Store) ImportWorkspace(ctx context.Context, pkg domain.ExportPackage) e
 			zeroTime(task.CreatedAt, now), zeroTime(task.UpdatedAt, now), task.ArchivedAt,
 		); err != nil {
 			return fmt.Errorf("import task %s: %w", task.ID, err)
+		}
+	}
+
+	for _, dependency := range pkg.Dependencies {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO task_dependencies (workspace_id, task_id, depends_on_id, created_at)
+			VALUES (?, ?, ?, ?)`,
+			s.workspaceID, dependency.TaskID, dependency.DependsOnID, zeroTime(dependency.CreatedAt, now),
+		); err != nil {
+			return fmt.Errorf("import dependency %s -> %s: %w", dependency.TaskID, dependency.DependsOnID, err)
 		}
 	}
 
@@ -325,6 +343,20 @@ func validateExportPackage(pkg domain.ExportPackage) error {
 			return fmt.Errorf("duplicate task id %s", task.ID)
 		}
 		taskIDs[task.ID] = struct{}{}
+	}
+	for _, dependency := range pkg.Dependencies {
+		if dependency.TaskID == "" || dependency.DependsOnID == "" {
+			return errors.New("task dependency endpoints are required")
+		}
+		if dependency.TaskID == dependency.DependsOnID {
+			return fmt.Errorf("task %s cannot depend on itself", dependency.TaskID)
+		}
+		if _, exists := taskIDs[dependency.TaskID]; !exists {
+			return fmt.Errorf("dependency references unknown task %s", dependency.TaskID)
+		}
+		if _, exists := taskIDs[dependency.DependsOnID]; !exists {
+			return fmt.Errorf("dependency references unknown task %s", dependency.DependsOnID)
+		}
 	}
 	for _, subtask := range pkg.Subtasks {
 		if subtask.ID == "" {

@@ -2,9 +2,14 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -103,6 +108,31 @@ func TestWorkspaceIsolation(t *testing.T) {
 	}
 	if _, err := st.GetTaskContext(ctx, otherTaskID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("cross-workspace context should be hidden, got %v", err)
+	}
+}
+
+func TestEmptyTaskContextUsesArrays(t *testing.T) {
+	st, ctx := newTestStore(t)
+	task, err := st.CreateTask(ctx, userActor(st), domain.CreateTaskRequest{Title: "空档案大楼"}, "")
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	taskContext, err := st.GetTaskContext(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("get task context: %v", err)
+	}
+	if taskContext.Subtasks == nil || taskContext.Handoffs == nil || taskContext.Decisions == nil ||
+		taskContext.Artifacts == nil || taskContext.Executions == nil || taskContext.RecentEvents == nil {
+		t.Fatalf("task context arrays must be non-nil: %+v", taskContext)
+	}
+	data, err := json.Marshal(taskContext)
+	if err != nil {
+		t.Fatalf("marshal task context: %v", err)
+	}
+	for _, field := range []string{`"subtasks":null`, `"handoffs":null`, `"decisions":null`, `"artifacts":null`, `"executions":null`, `"recent_events":null`} {
+		if strings.Contains(string(data), field) {
+			t.Fatalf("task context contains %s: %s", field, data)
+		}
 	}
 }
 
@@ -395,5 +425,236 @@ func TestImportRejectsBrokenReferencesBeforeClearingWorkspace(t *testing.T) {
 	}
 	if _, err := destination.GetTask(destCtx, task.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("destination should remain empty after rejected import, got %v", err)
+	}
+}
+
+func TestAttachmentBackupAndRestore(t *testing.T) {
+	st, ctx := newTestStore(t)
+	task := testTask(t, st, "附件与备份大楼")
+	agent := testAgent(t, st, "backup-agent")
+	artifact, event, err := st.RegisterAttachment(ctx, task.ID, agentActor(agent),
+		"设计说明", "../../secrets.txt", "text/plain", []byte("shendu attachment"), "attachment-key")
+	if err != nil {
+		t.Fatalf("register attachment: %v", err)
+	}
+	if event.Type != "attachment.uploaded" {
+		t.Fatalf("attachment event type = %s", event.Type)
+	}
+	path, err := st.AttachmentPath(artifact.ID)
+	if err != nil {
+		t.Fatalf("attachment path: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "shendu attachment" {
+		t.Fatalf("attachment bytes = %q, err=%v", got, err)
+	}
+	replay, _, err := st.RegisterAttachment(ctx, task.ID, agentActor(agent),
+		"重复", "again.txt", "text/plain", []byte("different"), "attachment-key")
+	if err != nil || replay.ID != artifact.ID {
+		t.Fatalf("attachment replay = %+v, err=%v", replay, err)
+	}
+
+	backup, err := st.Backup(ctx, filepath.Join(t.TempDir(), "backups"))
+	if err != nil {
+		t.Fatalf("backup: %v", err)
+	}
+	if backup.Size == 0 || backup.SHA256 == "" {
+		t.Fatalf("invalid backup info: %+v", backup)
+	}
+	restoredPath := filepath.Join(t.TempDir(), "restored.db")
+	if err := RestoreDatabase(backup.Path, restoredPath); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	restored, err := Open(restoredPath)
+	if err != nil {
+		t.Fatalf("open restored: %v", err)
+	}
+	defer restored.Close()
+	if err := restored.Migrate(ctx); err != nil {
+		t.Fatalf("migrate restored: %v", err)
+	}
+	if _, err := restored.EnsureWorkspace(ctx, "test-owner", "恢复的神都"); err != nil {
+		t.Fatalf("ensure restored workspace: %v", err)
+	}
+	restoredTask, err := restored.GetTask(ctx, task.ID)
+	if err != nil || restoredTask.Title != task.Title {
+		t.Fatalf("restored task = %+v, err=%v", restoredTask, err)
+	}
+}
+
+func TestPruneBackupsKeepsNewestVerifiedPairs(t *testing.T) {
+	st, ctx := newTestStore(t)
+	directory := filepath.Join(t.TempDir(), "backups")
+	var backups []BackupInfo
+	for range 3 {
+		backup, err := st.Backup(ctx, directory)
+		if err != nil {
+			t.Fatalf("backup: %v", err)
+		}
+		backups = append(backups, backup)
+		time.Sleep(time.Millisecond)
+	}
+
+	// Corrupt the middle pair by changing the database without updating its
+	// manifest. It must not count toward retention and must not be deleted.
+	corruptDatabase := backups[1].Path
+	data, err := os.ReadFile(corruptDatabase)
+	if err != nil {
+		t.Fatalf("read middle backup: %v", err)
+	}
+	data[len(data)-1] ^= 0xff
+	if err := os.WriteFile(corruptDatabase, data, 0o600); err != nil {
+		t.Fatalf("corrupt middle backup: %v", err)
+	}
+
+	if err := PruneBackups(directory, 1); err != nil {
+		t.Fatalf("prune backups: %v", err)
+	}
+	if _, err := os.Stat(backups[0].Path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("oldest verified pair should be pruned, stat err=%v", err)
+	}
+	if _, err := os.Stat(backups[0].ManifestPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("oldest manifest should be pruned, stat err=%v", err)
+	}
+	if _, err := os.Stat(backups[2].Path); err != nil {
+		t.Fatalf("newest verified pair should remain: %v", err)
+	}
+	if _, err := os.Stat(backups[2].ManifestPath); err != nil {
+		t.Fatalf("newest manifest should remain: %v", err)
+	}
+	if _, err := os.Stat(backups[1].Path); err != nil {
+		t.Fatalf("damaged pair should be left for recovery: %v", err)
+	}
+	if _, err := os.Stat(backups[1].ManifestPath); err != nil {
+		t.Fatalf("damaged manifest should be left for recovery: %v", err)
+	}
+}
+
+func TestRestoreDatabaseRejectsInvalidManifestOrContent(t *testing.T) {
+	st, ctx := newTestStore(t)
+	source, err := st.Backup(ctx, filepath.Join(t.TempDir(), "source"))
+	if err != nil {
+		t.Fatalf("backup: %v", err)
+	}
+	originalDatabase, err := os.ReadFile(source.Path)
+	if err != nil {
+		t.Fatalf("read backup: %v", err)
+	}
+	originalManifest, err := os.ReadFile(source.ManifestPath)
+	if err != nil {
+		t.Fatalf("read manifest: %v", err)
+	}
+
+	t.Run("malformed manifest", func(t *testing.T) {
+		dir := t.TempDir()
+		database := filepath.Join(dir, "shendu-test.db")
+		manifest := filepath.Join(dir, "shendu-test.json")
+		writeTestFile(t, database, originalDatabase)
+		writeTestFile(t, manifest, []byte("{"))
+		if err := RestoreDatabase(database, filepath.Join(dir, "restored.db")); err == nil || !strings.Contains(err.Error(), "parse backup manifest") {
+			t.Fatalf("restore error = %v", err)
+		}
+	})
+
+	t.Run("size mismatch", func(t *testing.T) {
+		dir := t.TempDir()
+		database := filepath.Join(dir, "shendu-test.db")
+		manifest := filepath.Join(dir, "shendu-test.json")
+		writeTestFile(t, database, append(append([]byte(nil), originalDatabase...), 0))
+		writeTestFile(t, manifest, originalManifest)
+		if err := RestoreDatabase(database, filepath.Join(dir, "restored.db")); err == nil || !strings.Contains(err.Error(), "size does not match") {
+			t.Fatalf("restore error = %v", err)
+		}
+	})
+
+	t.Run("hash mismatch", func(t *testing.T) {
+		dir := t.TempDir()
+		database := filepath.Join(dir, "shendu-test.db")
+		manifest := filepath.Join(dir, "shendu-test.json")
+		changed := append([]byte(nil), originalDatabase...)
+		changed[len(changed)-1] ^= 1
+		writeTestFile(t, database, changed)
+		writeTestFile(t, manifest, originalManifest)
+		if err := RestoreDatabase(database, filepath.Join(dir, "restored.db")); err == nil || !strings.Contains(err.Error(), "content does not match") {
+			t.Fatalf("restore error = %v", err)
+		}
+	})
+
+	t.Run("not sqlite", func(t *testing.T) {
+		dir := t.TempDir()
+		database := filepath.Join(dir, "shendu-test.db")
+		manifest := filepath.Join(dir, "shendu-test.json")
+		content := []byte("this is definitely not a sqlite database")
+		sum := sha256.Sum256(content)
+		manifestData, err := json.Marshal(backupManifest{
+			FormatVersion: 1,
+			CreatedAt:     time.Now().UTC(),
+			Size:          int64(len(content)),
+			SHA256:        hex.EncodeToString(sum[:]),
+		})
+		if err != nil {
+			t.Fatalf("marshal manifest: %v", err)
+		}
+		writeTestFile(t, database, content)
+		writeTestFile(t, manifest, manifestData)
+		if err := RestoreDatabase(database, filepath.Join(dir, "restored.db")); err == nil || !strings.Contains(err.Error(), "not a SQLite") {
+			t.Fatalf("restore error = %v", err)
+		}
+	})
+}
+
+func TestTranscriptImportValidatesJSONAndJSONL(t *testing.T) {
+	st, ctx := newTestStore(t)
+	task := testTask(t, st, "转录导入大楼")
+	actor := userActor(st)
+	for _, test := range []struct {
+		name    string
+		format  string
+		content string
+	}{
+		{name: "json", format: "json", content: `{"messages":[{"role":"user","content":"hello"}]}`},
+		{name: "jsonl", format: "jsonl", content: "{\"role\":\"user\"}\n{\"role\":\"assistant\"}\n"},
+	} {
+		result, err := st.ImportTranscriptContent(ctx, task.ID, actor, domain.ImportTranscriptRequest{
+			Format: test.format, Source: "test", Title: test.name, Content: test.content,
+		}, "transcript-"+test.name)
+		if err != nil {
+			t.Fatalf("import %s: %v", test.name, err)
+		}
+		if result.Artifact.Kind != "transcript" || result.Event.Type != "transcript.imported" {
+			t.Fatalf("import %s result = %+v", test.name, result)
+		}
+		path, err := st.TranscriptPath(result.Artifact.ID, test.format)
+		if err != nil {
+			t.Fatalf("transcript path: %v", err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil || string(got) != test.content {
+			t.Fatalf("stored transcript = %q, err=%v", got, err)
+		}
+	}
+	for _, test := range []struct {
+		name    string
+		format  string
+		content string
+	}{
+		{name: "bad json", format: "json", content: `{"broken":`},
+		{name: "multiple json", format: "json", content: "{} {}"},
+		{name: "trailing garbage", format: "json", content: `{"ok":true} trailing`},
+		{name: "bad jsonl", format: "jsonl", content: "{\"ok\":true}\nnot-json\n"},
+		{name: "unsupported", format: "xml", content: "<session/>"},
+	} {
+		if _, err := st.ImportTranscriptContent(ctx, task.ID, actor, domain.ImportTranscriptRequest{
+			Format: test.format, Source: "test", Content: test.content,
+		}, "invalid-"+strings.ReplaceAll(test.name, " ", "-")); err == nil {
+			t.Errorf("%s should fail validation", test.name)
+		}
+	}
+}
+
+func writeTestFile(t *testing.T, path string, data []byte) {
+	t.Helper()
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatalf("write %s: %v", path, err)
 	}
 }

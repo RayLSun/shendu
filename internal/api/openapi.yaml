@@ -1,0 +1,658 @@
+openapi: 3.1.0
+info:
+  title: 神都本地 Agent API
+  version: 0.1.0-local
+  description: |
+    单用户、本机回环地址运行的神都核心 API。读取接口可供本机网页直接使用；
+    Agent 写操作通过 Bearer Token 认证。所有需要重放的写请求建议携带
+    `Idempotency-Key`。本地版不接受公网监听，也不提供账号或租户系统。
+servers:
+  - url: http://127.0.0.1:8787
+security:
+  - bearerAuth: []
+paths:
+  /healthz:
+    get:
+      security: []
+      summary: 健康检查
+      responses:
+        '200': {description: 服务正常}
+  /openapi.yaml:
+    get:
+      security: []
+      summary: 获取本 OpenAPI 文档
+      responses:
+        '200':
+          description: OpenAPI YAML
+          content:
+            application/yaml:
+              schema: {type: string}
+  /api/v1/tasks:
+    get:
+      security: []
+      summary: 列出任务大楼
+      responses:
+        '200':
+          description: 任务列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tasks:
+                    type: array
+                    items: {$ref: '#/components/schemas/Task'}
+    post:
+      summary: 创建任务大楼；本机浏览器可匿名创建
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateTaskRequest'}
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Task'}
+  /api/v1/tasks/{task_id}:
+    parameters:
+      - $ref: '#/components/parameters/TaskID'
+    get:
+      security: []
+      summary: 获取任务及其完整上下文
+      responses:
+        '200':
+          description: 任务上下文
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TaskContext'}
+  /api/v1/tasks/{task_id}/context:
+    parameters:
+      - $ref: '#/components/parameters/TaskID'
+    get:
+      security: []
+      summary: 获取交接所需的完整任务上下文
+      responses:
+        '200':
+          description: 任务上下文
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TaskContext'}
+  /api/v1/tasks/{task_id}/subtasks:
+    parameters:
+      - $ref: '#/components/parameters/TaskID'
+    get:
+      security: []
+      summary: 列出楼层
+      responses:
+        '200':
+          description: 楼层列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  subtasks:
+                    type: array
+                    items: {$ref: '#/components/schemas/Subtask'}
+    post:
+      summary: 新建楼层
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateSubtaskRequest'}
+      responses:
+        '201': {$ref: '#/components/responses/SubtaskCreated'}
+  /api/v1/tasks/{task_id}/subtasks/{subtask_id}:
+    parameters:
+      - $ref: '#/components/parameters/TaskID'
+      - $ref: '#/components/parameters/SubtaskID'
+    patch:
+      summary: 更新楼层状态或内容
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UpdateSubtaskRequest'}
+      responses:
+        '200':
+          description: 已更新
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Subtask'}
+  /api/v1/tasks/{task_id}/decisions:
+    parameters:
+      - $ref: '#/components/parameters/TaskID'
+    post:
+      summary: 记录关键决策
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateDecisionRequest'}
+      responses:
+        '201':
+          description: 已记录
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Decision'}
+  /api/v1/tasks/{task_id}/artifacts:
+    parameters:
+      - $ref: '#/components/parameters/TaskID'
+    post:
+      summary: 登记外部产物 URI
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateArtifactRequest'}
+      responses:
+        '201':
+          description: 已登记
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ArtifactResult'}
+  /api/v1/tasks/{task_id}/attachments:
+    parameters:
+      - $ref: '#/components/parameters/TaskID'
+    post:
+      summary: 上传附件（最大 32 MiB）
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                title:
+                  type: string
+      responses:
+        '201':
+          description: 已保存附件
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ArtifactResult'}
+  /api/v1/tasks/{task_id}/transcripts/import:
+    parameters:
+      - $ref: '#/components/parameters/TaskID'
+    post:
+      summary: 显式导入 JSON 或 JSONL 会话转录（最大 16 MiB）
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ImportTranscriptRequest'}
+      responses:
+        '201':
+          description: 已导入
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ImportTranscriptResult'}
+  /api/v1/tasks/{task_id}/claim:
+    parameters:
+      - $ref: '#/components/parameters/TaskID'
+    post:
+      summary: 领取任务施工权
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                lease_seconds: {type: integer, minimum: 1}
+      responses:
+        '200':
+          description: 已领取
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ClaimResult'}
+  /api/v1/tasks/{task_id}/heartbeat:
+    parameters:
+      - $ref: '#/components/parameters/TaskID'
+    post:
+      summary: 续租
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                lease_seconds: {type: integer, minimum: 1}
+      responses:
+        '200':
+          description: 租约
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Lease'}
+  /api/v1/tasks/{task_id}/checkpoints:
+    parameters:
+      - $ref: '#/components/parameters/TaskID'
+    post:
+      summary: 写入进度检查点
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CheckpointRequest'}
+      responses:
+        '201':
+          description: 已写入
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Event'}
+  /api/v1/tasks/{task_id}/handoffs:
+    parameters:
+      - $ref: '#/components/parameters/TaskID'
+    post:
+      summary: 创建供下一位 Agent 使用的交接包
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/HandoffRequest'}
+      responses:
+        '201':
+          description: 交接包
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Handoff'}
+  /api/v1/tasks/{task_id}/release:
+    parameters:
+      - $ref: '#/components/parameters/TaskID'
+    post:
+      summary: 释放施工权
+      responses:
+        '200': {description: 已释放}
+  /api/v1/tasks/{task_id}/complete:
+    parameters:
+      - $ref: '#/components/parameters/TaskID'
+    post:
+      summary: 标记任务竣工
+      responses:
+        '200': {description: 已竣工}
+  /api/v1/artifacts/{artifact_id}/download:
+    parameters:
+      - name: artifact_id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      security: []
+      summary: 下载神都本地保存的附件或转录；外部 URI 不代理
+      responses:
+        '200':
+          description: 文件内容
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        '404': {description: 产物不存在}
+        '409': {description: 外部产物不在神都本地存储}
+  /api/v1/events/stream:
+    get:
+      security: []
+      summary: SSE 事件流
+      description: |
+        使用 `Last-Event-ID` 或 `?after=` 从游标之后继续。每条事件包含 `id`，
+        `data` 为 StreamEvent JSON；连接空闲时发送注释心跳。
+      parameters:
+        - name: after
+          in: query
+          schema: {type: integer, minimum: 0}
+        - name: Last-Event-ID
+          in: header
+          schema: {type: integer, minimum: 0}
+      responses:
+        '200':
+          description: SSE 流
+          content:
+            text/event-stream:
+              schema: {type: string}
+  /api/v1/city:
+    get:
+      security: []
+      summary: 获取自动生成的语义城市
+      responses:
+        '200':
+          description: 城市布局
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/City'}
+  /api/v1/workspace:
+    get:
+      security: []
+      summary: 获取工作区
+      responses:
+        '200':
+          description: 工作区
+  /api/v1/workspace/export:
+    get:
+      security: []
+      summary: 导出不含凭证的完整工作区
+      responses:
+        '200': {description: Workspace JSON}
+  /api/v1/workspace/import:
+    post:
+      summary: 导入并替换当前工作区
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ExportPackage'}
+      responses:
+        '200': {description: 已导入}
+  /api/v1/agents/connect:
+    post:
+      security: []
+      summary: 本机接入 Agent 并签发 token
+      description: 仅接受来自 loopback 的请求。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AgentConnectRequest'}
+      responses:
+        '200':
+          description: Agent 与一次性返回的 token
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AgentConnectResponse'}
+  /api/v1/agents/me:
+    get:
+      summary: 获取当前 token 对应的 Agent
+      responses:
+        '200': {description: Agent}
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    TaskID:
+      name: task_id
+      in: path
+      required: true
+      schema: {type: string}
+    SubtaskID:
+      name: subtask_id
+      in: path
+      required: true
+      schema: {type: string}
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema: {type: string}
+  responses:
+    SubtaskCreated:
+      description: 已创建楼层
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Subtask'}
+  schemas:
+    Task:
+      type: object
+      required: [id, title, status, priority, district, scale, progress, version]
+      properties:
+        id: {type: string, format: uuid}
+        workspace_id: {type: string}
+        title: {type: string}
+        slug: {type: string}
+        summary: {type: string}
+        brief: {type: string}
+        acceptance_criteria: {type: string}
+        status: {type: string, enum: [planned, ready, active, blocked, review, done, archived]}
+        priority: {type: string, enum: [low, medium, high, critical]}
+        district: {type: string, enum: [technology, research, content, private, storage]}
+        scale: {type: string, enum: [small, standard, large, landmark]}
+        progress: {type: integer, minimum: 0, maximum: 100}
+        version: {type: integer}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    Subtask:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        task_id: {type: string, format: uuid}
+        title: {type: string}
+        description: {type: string}
+        status: {type: string, enum: [planned, ready, active, blocked, review, done]}
+        order: {type: integer}
+    Event:
+      type: object
+      properties:
+        id: {type: string}
+        task_id: {type: string}
+        type: {type: string}
+        actor_type: {type: string}
+        actor_id: {type: string}
+        payload: {type: object, additionalProperties: true}
+        created_at: {type: string, format: date-time}
+    Decision:
+      type: object
+      properties:
+        id: {type: string}
+        task_id: {type: string}
+        title: {type: string}
+        context: {type: string}
+        decision: {type: string}
+        rationale: {type: string}
+        created_by: {type: string}
+        created_at: {type: string, format: date-time}
+    Artifact:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        task_id: {type: string}
+        kind: {type: string}
+        title: {type: string}
+        uri: {type: string}
+        metadata: {type: string, description: JSON-encoded metadata string}
+        created_at: {type: string, format: date-time}
+    ArtifactResult:
+      type: object
+      properties:
+        artifact: {$ref: '#/components/schemas/Artifact'}
+        event: {$ref: '#/components/schemas/Event'}
+    Execution:
+      type: object
+      properties:
+        id: {type: string}
+        task_id: {type: string}
+        agent_id: {type: string}
+        title: {type: string}
+        summary: {type: string}
+        status: {type: string, enum: [running, completed, failed, abandoned]}
+        started_at: {type: string, format: date-time}
+        ended_at: {type: string, format: date-time}
+    Lease:
+      type: object
+      properties:
+        id: {type: string}
+        task_id: {type: string}
+        execution_id: {type: string}
+        agent_id: {type: string}
+        lease_until: {type: string, format: date-time}
+        heartbeat_at: {type: string, format: date-time}
+        status: {type: string, enum: [active, expired, released]}
+    ClaimResult:
+      type: object
+      properties:
+        task: {$ref: '#/components/schemas/Task'}
+        execution: {$ref: '#/components/schemas/Execution'}
+        lease: {$ref: '#/components/schemas/Lease'}
+    Handoff:
+      type: object
+      properties:
+        id: {type: string}
+        task_id: {type: string}
+        goal: {type: string}
+        status_summary: {type: string}
+        completed: {type: array, items: {type: string}}
+        in_progress: {type: array, items: {type: string}}
+        blockers: {type: array, items: {type: string}}
+        failed_attempts: {type: array, items: {type: string}}
+        next_actions: {type: array, items: {type: string}}
+        important_files: {type: array, items: {type: string}}
+        risks: {type: array, items: {type: string}}
+        created_by: {type: string}
+        created_at: {type: string, format: date-time}
+    TaskContext:
+      type: object
+      properties:
+        task: {$ref: '#/components/schemas/Task'}
+        subtasks: {type: array, items: {$ref: '#/components/schemas/Subtask'}}
+        latest_handoff: {$ref: '#/components/schemas/Handoff'}
+        handoffs: {type: array, items: {$ref: '#/components/schemas/Handoff'}}
+        decisions: {type: array, items: {$ref: '#/components/schemas/Decision'}}
+        artifacts: {type: array, items: {$ref: '#/components/schemas/Artifact'}}
+        executions: {type: array, items: {$ref: '#/components/schemas/Execution'}}
+        recent_events: {type: array, items: {$ref: '#/components/schemas/Event'}}
+        active_execution: {$ref: '#/components/schemas/Execution'}
+        active_lease: {$ref: '#/components/schemas/Lease'}
+    CreateTaskRequest:
+      type: object
+      required: [title]
+      properties:
+        title: {type: string}
+        summary: {type: string}
+        brief: {type: string}
+        acceptance_criteria: {type: string}
+        priority: {type: string}
+        district: {type: string}
+        scale: {type: string}
+        status: {type: string}
+        subtasks: {type: array, items: {type: string}}
+        dependencies: {type: array, items: {type: string}}
+    CreateSubtaskRequest:
+      type: object
+      required: [title]
+      properties:
+        title: {type: string}
+        description: {type: string}
+        status: {type: string}
+        order: {type: integer}
+    UpdateSubtaskRequest:
+      type: object
+      properties:
+        title: {type: string}
+        description: {type: string}
+        status: {type: string}
+        order: {type: integer}
+    CreateDecisionRequest:
+      type: object
+      required: [title, decision]
+      properties:
+        title: {type: string}
+        context: {type: string}
+        decision: {type: string}
+        rationale: {type: string}
+    CreateArtifactRequest:
+      type: object
+      required: [kind, title, uri]
+      properties:
+        kind: {type: string}
+        title: {type: string}
+        uri: {type: string}
+        execution_id: {type: string}
+        metadata: {type: object, additionalProperties: true}
+    ImportTranscriptRequest:
+      type: object
+      required: [source, content]
+      properties:
+        format: {type: string, enum: [json, jsonl], default: json}
+        source: {type: string}
+        title: {type: string}
+        session_external_id: {type: string}
+        content: {type: string}
+    ImportTranscriptResult:
+      type: object
+      properties:
+        artifact: {$ref: '#/components/schemas/Artifact'}
+        event: {$ref: '#/components/schemas/Event'}
+    CheckpointRequest:
+      type: object
+      required: [summary]
+      properties:
+        summary: {type: string}
+        next: {type: string}
+        status: {type: string}
+        progress: {type: integer, minimum: 0, maximum: 100}
+        artifacts: {type: array, items: {type: string}}
+        metadata: {type: object, additionalProperties: true}
+    HandoffRequest:
+      type: object
+      required: [goal, status_summary]
+      properties:
+        goal: {type: string}
+        status_summary: {type: string}
+        completed: {type: array, items: {type: string}}
+        in_progress: {type: array, items: {type: string}}
+        blockers: {type: array, items: {type: string}}
+        failed_attempts: {type: array, items: {type: string}}
+        next_actions: {type: array, items: {type: string}}
+        important_files: {type: array, items: {type: string}}
+        risks: {type: array, items: {type: string}}
+        release: {type: boolean}
+    AgentConnectRequest:
+      type: object
+      required: [name]
+      properties:
+        name: {type: string}
+        kind: {type: string}
+        platform: {type: string}
+    AgentConnectResponse:
+      type: object
+      properties:
+        agent: {type: object}
+        token: {type: string}
+        workspace_id: {type: string}
+        base_url: {type: string}
+        guide: {type: string}
+    City:
+      type: object
+      properties:
+        palace: {type: object}
+        buildings: {type: array, items: {type: object}}
+        buffer: {type: number}
+    ExportPackage:
+      type: object
+      required: [format_version, workspace, tasks, subtasks, executions, events, decisions, artifacts, handoffs, dependencies]
+      properties:
+        format_version: {type: integer}
+        exported_at: {type: string, format: date-time}
+        workspace: {type: object}
+        agents: {type: array, items: {type: object}}
+        tasks: {type: array, items: {$ref: '#/components/schemas/Task'}}
+        subtasks: {type: array, items: {$ref: '#/components/schemas/Subtask'}}
+        executions: {type: array, items: {$ref: '#/components/schemas/Execution'}}
+        events: {type: array, items: {$ref: '#/components/schemas/Event'}}
+        decisions: {type: array, items: {$ref: '#/components/schemas/Decision'}}
+        artifacts: {type: array, items: {$ref: '#/components/schemas/Artifact'}}
+        handoffs: {type: array, items: {$ref: '#/components/schemas/Handoff'}}
+        dependencies: {type: array, items: {type: object}}

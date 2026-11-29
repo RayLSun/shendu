@@ -1,4 +1,4 @@
-import type { City, TaskContext } from '../types'
+import type { City, Handoff, TaskContext } from '../types'
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init)
@@ -19,8 +19,35 @@ export function getCity(): Promise<City> {
   return request<City>('/api/v1/city')
 }
 
-export function getTaskContext(taskId: string): Promise<TaskContext> {
-  return request<TaskContext>(`/api/v1/tasks/${encodeURIComponent(taskId)}`)
+function arrayOrEmpty<T>(value: T[] | null | undefined): T[] {
+  return Array.isArray(value) ? value : []
+}
+
+function normalizeHandoff(handoff: Handoff): Handoff {
+  return {
+    ...handoff,
+    completed: arrayOrEmpty(handoff.completed),
+    in_progress: arrayOrEmpty(handoff.in_progress),
+    blockers: arrayOrEmpty(handoff.blockers),
+    failed_attempts: arrayOrEmpty(handoff.failed_attempts),
+    next_actions: arrayOrEmpty(handoff.next_actions),
+    important_files: arrayOrEmpty(handoff.important_files),
+    risks: arrayOrEmpty(handoff.risks),
+  }
+}
+
+export async function getTaskContext(taskId: string): Promise<TaskContext> {
+  const context = await request<TaskContext>(`/api/v1/tasks/${encodeURIComponent(taskId)}`)
+  return {
+    ...context,
+    subtasks: arrayOrEmpty(context.subtasks),
+    latest_handoff: context.latest_handoff ? normalizeHandoff(context.latest_handoff) : undefined,
+    handoffs: arrayOrEmpty(context.handoffs).map(normalizeHandoff),
+    decisions: arrayOrEmpty(context.decisions),
+    artifacts: arrayOrEmpty(context.artifacts),
+    executions: arrayOrEmpty(context.executions),
+    recent_events: arrayOrEmpty(context.recent_events),
+  }
 }
 
 export interface CreateTaskInput {

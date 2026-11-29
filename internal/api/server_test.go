@@ -1,19 +1,26 @@
 package api
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/RayLSun/shendu/internal/domain"
 	"github.com/RayLSun/shendu/internal/store"
+	"gopkg.in/yaml.v3"
 )
 
 type testServer struct {
@@ -283,5 +290,439 @@ func TestCityEndpointReturnsPalaceAndBuildings(t *testing.T) {
 	}
 	if fmt.Sprintf("%.0f", city.Buffer) != "40" {
 		t.Fatalf("palace buffer = %v, want 40", city.Buffer)
+	}
+}
+
+func TestSubtaskDecisionArtifactAndAttachmentFlow(t *testing.T) {
+	ts := newTestServer(t)
+	task := ts.createTask(t, "完整施工档案大楼")
+	agent := ts.connect(t, "artifact-agent")
+
+	status, data := ts.request(t, http.MethodPost, "/api/v1/tasks/"+task.ID+"/subtasks", agent.Token, "subtask-create", domain.CreateSubtaskRequest{
+		Title: "施工阶段", Description: "由 Agent 主动登记",
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create subtask status = %d, body = %s", status, data)
+	}
+	var subtask domain.Subtask
+	if err := json.Unmarshal(data, &subtask); err != nil {
+		t.Fatalf("decode subtask: %v", err)
+	}
+	done := domain.TaskStatusDone
+	status, data = ts.request(t, http.MethodPatch, "/api/v1/tasks/"+task.ID+"/subtasks/"+subtask.ID, agent.Token, "subtask-update", domain.UpdateSubtaskRequest{Status: &done})
+	if status != http.StatusOK {
+		t.Fatalf("update subtask status = %d, body = %s", status, data)
+	}
+	if err := json.Unmarshal(data, &subtask); err != nil {
+		t.Fatalf("decode updated subtask: %v", err)
+	}
+	if subtask.Status != domain.TaskStatusDone || subtask.CompletedAt == nil {
+		t.Fatalf("updated subtask = %+v", subtask)
+	}
+
+	status, data = ts.request(t, http.MethodPost, "/api/v1/tasks/"+task.ID+"/decisions", agent.Token, "decision-create", domain.CreateDecisionRequest{
+		Title: "采用 Agent 主动推送", Context: "首版可靠性", Decision: "可靠记录以主动推送为准", Rationale: "跨 Agent 和跨系统可验证",
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create decision status = %d, body = %s", status, data)
+	}
+	var decision domain.Decision
+	if err := json.Unmarshal(data, &decision); err != nil || decision.Title != "采用 Agent 主动推送" {
+		t.Fatalf("decision = %+v, err=%v", decision, err)
+	}
+
+	status, data = ts.request(t, http.MethodPost, "/api/v1/tasks/"+task.ID+"/artifacts", agent.Token, "artifact-create", domain.CreateArtifactRequest{
+		Kind: "repository", Title: "源代码仓库", URI: "https://github.com/RayLSun/shendu",
+		Metadata: map[string]any{"branch": "main"},
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create artifact status = %d, body = %s", status, data)
+	}
+	var artifactResult struct {
+		Artifact domain.Artifact `json:"artifact"`
+		Event    domain.Event    `json:"event"`
+	}
+	if err := json.Unmarshal(data, &artifactResult); err != nil {
+		t.Fatalf("decode artifact result: %v", err)
+	}
+	if artifactResult.Artifact.Kind != "repository" || artifactResult.Event.Type != "artifact.registered" {
+		t.Fatalf("artifact result = %+v", artifactResult)
+	}
+
+	payload := []byte{0x00, 0x01, 0x7f, 0x80, 0xff, 's', 'h', 'e', 'n', 'd', 'u'}
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	if err := writer.WriteField("title", "二进制附件"); err != nil {
+		t.Fatalf("write title field: %v", err)
+	}
+	part, err := writer.CreateFormFile("file", "../../capture.bin")
+	if err != nil {
+		t.Fatalf("create file part: %v", err)
+	}
+	if _, err := part.Write(payload); err != nil {
+		t.Fatalf("write attachment: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close multipart writer: %v", err)
+	}
+	req, err := http.NewRequest(http.MethodPost, ts.server.URL+"/api/v1/tasks/"+task.ID+"/attachments", &body)
+	if err != nil {
+		t.Fatalf("new attachment request: %v", err)
+	}
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	req.Header.Set("Authorization", "Bearer "+agent.Token)
+	req.Header.Set("Idempotency-Key", "attachment-create")
+	resp, err := ts.server.Client().Do(req)
+	if err != nil {
+		t.Fatalf("upload attachment: %v", err)
+	}
+	data, err = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatalf("read attachment response: %v", err)
+	}
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("upload attachment status = %d, body = %s", resp.StatusCode, data)
+	}
+	var attachmentResult struct {
+		Artifact domain.Artifact `json:"artifact"`
+		Event    domain.Event    `json:"event"`
+	}
+	if err := json.Unmarshal(data, &attachmentResult); err != nil {
+		t.Fatalf("decode attachment result: %v", err)
+	}
+	var attachmentMeta map[string]any
+	if err := json.Unmarshal([]byte(attachmentResult.Artifact.Metadata), &attachmentMeta); err != nil {
+		t.Fatalf("decode attachment metadata: %v", err)
+	}
+	if attachmentMeta["original_name"] != "capture.bin" {
+		t.Fatalf("attachment original_name = %#v, want capture.bin", attachmentMeta["original_name"])
+	}
+
+	status, data = ts.request(t, http.MethodGet, "/api/v1/artifacts/"+attachmentResult.Artifact.ID+"/download", "", "", nil)
+	if status != http.StatusOK {
+		t.Fatalf("download attachment status = %d, body = %s", status, data)
+	}
+	if !bytes.Equal(data, payload) {
+		t.Fatalf("downloaded attachment bytes changed: got %v want %v", data, payload)
+	}
+
+	status, data = ts.request(t, http.MethodGet, "/api/v1/artifacts/"+artifactResult.Artifact.ID+"/download", "", "", nil)
+	if status != http.StatusConflict || !strings.Contains(string(data), "artifact_not_stored") {
+		t.Fatalf("external artifact download status = %d, body = %s", status, data)
+	}
+
+	status, data = ts.request(t, http.MethodGet, "/api/v1/tasks/"+task.ID, "", "", nil)
+	if status != http.StatusOK {
+		t.Fatalf("task context status = %d, body = %s", status, data)
+	}
+	var context domain.TaskContext
+	if err := json.Unmarshal(data, &context); err != nil {
+		t.Fatalf("decode task context: %v", err)
+	}
+	if len(context.Subtasks) != 3 || len(context.Decisions) != 1 || len(context.Artifacts) != 2 {
+		t.Fatalf("task context counts: subtasks=%d decisions=%d artifacts=%d", len(context.Subtasks), len(context.Decisions), len(context.Artifacts))
+	}
+}
+
+func TestTranscriptJSONAndJSONLImportDownload(t *testing.T) {
+	ts := newTestServer(t)
+	task := ts.createTask(t, "会话转录归档大楼")
+	agent := ts.connect(t, "transcript-agent")
+
+	tests := []struct {
+		name        string
+		format      string
+		content     string
+		contentType string
+	}{
+		{name: "json", format: "json", content: `{"messages":[{"role":"user","content":"开始施工"}]}`, contentType: "application/json"},
+		{name: "jsonl", format: "jsonl", content: "{\"role\":\"user\",\"content\":\"开始\"}\n{\"role\":\"assistant\",\"content\":\"完成\"}\n", contentType: "application/x-ndjson"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			status, data := ts.request(t, http.MethodPost, "/api/v1/tasks/"+task.ID+"/transcripts/import", agent.Token, "transcript-"+test.name, domain.ImportTranscriptRequest{
+				Format: test.format, Source: "codex", Title: "测试 " + test.name, Content: test.content,
+			})
+			if status != http.StatusCreated {
+				t.Fatalf("import transcript status = %d, body = %s", status, data)
+			}
+			var result domain.ImportTranscriptResult
+			if err := json.Unmarshal(data, &result); err != nil {
+				t.Fatalf("decode transcript result: %v", err)
+			}
+			if result.Artifact.Kind != "transcript" || result.Event.Type != "transcript.imported" {
+				t.Fatalf("transcript result = %+v", result)
+			}
+			response, err := ts.server.Client().Get(ts.server.URL + "/api/v1/artifacts/" + result.Artifact.ID + "/download")
+			if err != nil {
+				t.Fatalf("download transcript: %v", err)
+			}
+			downloaded, readErr := io.ReadAll(response.Body)
+			response.Body.Close()
+			if readErr != nil {
+				t.Fatalf("read transcript: %v", readErr)
+			}
+			if response.StatusCode != http.StatusOK {
+				t.Fatalf("download transcript status = %d, body = %s", response.StatusCode, downloaded)
+			}
+			if string(downloaded) != test.content {
+				t.Fatalf("transcript content changed: got %q want %q", downloaded, test.content)
+			}
+			if got := response.Header.Get("Content-Type"); !strings.Contains(got, test.contentType) {
+				t.Fatalf("transcript content type = %q, want %q", got, test.contentType)
+			}
+		})
+	}
+}
+
+func TestEventStreamCursorAndHeartbeat(t *testing.T) {
+	oldHeartbeat := eventHeartbeatInterval
+	eventHeartbeatInterval = 25 * time.Millisecond
+	t.Cleanup(func() { eventHeartbeatInterval = oldHeartbeat })
+
+	ts := newTestServer(t)
+	ts.createTask(t, "游标前的大楼")
+	events, err := ts.store.ListEventsAfter(context.Background(), 0, 100)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("initial events = %+v, err=%v", events, err)
+	}
+	cursor := events[0].Sequence
+	second := ts.createTask(t, "游标后的大楼")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/api/v1/events/stream?after=%d", ts.server.URL, cursor), nil)
+	if err != nil {
+		t.Fatalf("new stream request: %v", err)
+	}
+	req.Header.Set("Last-Event-ID", fmt.Sprintf("%d", cursor))
+	resp, err := ts.server.Client().Do(req)
+	if err != nil {
+		t.Fatalf("open event stream: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("stream status = %d", resp.StatusCode)
+	}
+	scanner := bufio.NewScanner(resp.Body)
+	var streamed domain.StreamEvent
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &streamed); err != nil {
+			t.Fatalf("decode stream event: %v", err)
+		}
+		break
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatalf("scan stream: %v", err)
+	}
+	if streamed.Sequence <= cursor || streamed.Event.TaskID != second.ID {
+		t.Fatalf("streamed event = %+v, cursor=%d, second task=%s", streamed, cursor, second.ID)
+	}
+}
+
+func TestEventStreamEmitsHeartbeat(t *testing.T) {
+	oldHeartbeat := eventHeartbeatInterval
+	eventHeartbeatInterval = 25 * time.Millisecond
+	t.Cleanup(func() { eventHeartbeatInterval = oldHeartbeat })
+
+	ts := newTestServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.server.URL+"/api/v1/events/stream?after=999999", nil)
+	if err != nil {
+		t.Fatalf("new heartbeat request: %v", err)
+	}
+	resp, err := ts.server.Client().Do(req)
+	if err != nil {
+		t.Fatalf("open heartbeat stream: %v", err)
+	}
+	defer resp.Body.Close()
+	scanner := bufio.NewScanner(resp.Body)
+	for scanner.Scan() {
+		if scanner.Text() == ": heartbeat" {
+			return
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatalf("scan heartbeat: %v", err)
+	}
+	t.Fatal("event stream ended without a heartbeat")
+}
+
+func TestWorkspaceIsolationAndSafeArtifactIDs(t *testing.T) {
+	ts := newTestServer(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	otherWorkspaceID := domain.NewID()
+	otherTaskID := domain.NewID()
+	if _, err := ts.store.DB().ExecContext(ctx, `
+		INSERT INTO workspaces (id, owner_id, kind, name, description, created_at, updated_at)
+		VALUES (?, 'other-owner', 'local', '其他神都', '', ?, ?)`, otherWorkspaceID, now, now); err != nil {
+		t.Fatalf("insert other workspace: %v", err)
+	}
+	if _, err := ts.store.DB().ExecContext(ctx, `
+		INSERT INTO tasks (id, workspace_id, title, slug, summary, brief, acceptance_criteria,
+			status, priority, district, scale, progress, version, created_at, updated_at)
+		VALUES (?, ?, '隔离任务', 'isolated', '', '', '', 'planned', 'medium', 'technology', 'standard', 0, 1, ?, ?)`,
+		otherTaskID, otherWorkspaceID, now, now); err != nil {
+		t.Fatalf("insert other task: %v", err)
+	}
+
+	status, data := ts.request(t, http.MethodGet, "/api/v1/tasks/"+otherTaskID, "", "", nil)
+	if status != http.StatusNotFound {
+		t.Fatalf("cross-workspace task status = %d, want 404, body = %s", status, data)
+	}
+	status, data = ts.request(t, http.MethodGet, "/api/v1/city", "", "", nil)
+	if status != http.StatusOK || bytes.Contains(data, []byte(otherTaskID)) {
+		t.Fatalf("city leaked cross-workspace task: status=%d body=%s", status, data)
+	}
+	for _, artifactID := range []string{"not-a-uuid", "..%2F..%2Fetc%2Fpasswd"} {
+		status, data = ts.request(t, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/download", "", "", nil)
+		if status != http.StatusNotFound {
+			t.Fatalf("unsafe artifact id %q status = %d, want 404, body = %s", artifactID, status, data)
+		}
+	}
+}
+
+func TestRemoteWritesRequireAgentToken(t *testing.T) {
+	ts := newTestServer(t)
+	handler := New(ts.store, nil, "http://127.0.0.1:8787").Handler()
+
+	tests := []struct {
+		name   string
+		method string
+		path   string
+		body   string
+		want   int
+	}{
+		{name: "create task", method: http.MethodPost, path: "/api/v1/tasks", body: `{"title":"远程任务"}`, want: http.StatusUnauthorized},
+		{name: "connect", method: http.MethodPost, path: "/api/v1/agents/connect", body: `{"name":"remote"}`, want: http.StatusForbidden},
+		{name: "import", method: http.MethodPost, path: "/api/v1/workspace/import", body: `{}`, want: http.StatusForbidden},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			req := httptest.NewRequest(test.method, test.path, strings.NewReader(test.body))
+			req.RemoteAddr = "203.0.113.21:4567"
+			req.Header.Set("Content-Type", "application/json")
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, req)
+			if recorder.Code != test.want {
+				t.Fatalf("status = %d, want %d, body = %s", recorder.Code, test.want, recorder.Body.String())
+			}
+		})
+	}
+}
+
+func TestCityEndpointIncludesDependencies(t *testing.T) {
+	ts := newTestServer(t)
+	dependency := ts.createTask(t, "前置仓库大楼")
+	status, data := ts.request(t, http.MethodPost, "/api/v1/tasks", "", "dependent-task", domain.CreateTaskRequest{
+		Title: "依赖前置任务的大楼", District: "research", Dependencies: []string{dependency.ID},
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create dependent task status = %d, body = %s", status, data)
+	}
+	var dependent domain.Task
+	if err := json.Unmarshal(data, &dependent); err != nil {
+		t.Fatalf("decode dependent task: %v", err)
+	}
+	status, data = ts.request(t, http.MethodGet, "/api/v1/city", "", "", nil)
+	if status != http.StatusOK {
+		t.Fatalf("city status = %d, body = %s", status, data)
+	}
+	var city domain.City
+	if err := json.Unmarshal(data, &city); err != nil {
+		t.Fatalf("decode city: %v", err)
+	}
+	for _, building := range city.Buildings {
+		if building.ID != dependent.ID {
+			continue
+		}
+		if !reflect.DeepEqual(building.Dependencies, []string{dependency.ID}) {
+			t.Fatalf("dependencies = %v, want [%s]", building.Dependencies, dependency.ID)
+		}
+		return
+	}
+	t.Fatalf("dependent building %s missing from city", dependent.ID)
+}
+
+func TestOpenAPIIsValidAndMatchesRoutes(t *testing.T) {
+	type document struct {
+		OpenAPI string                    `yaml:"openapi"`
+		Paths   map[string]map[string]any `yaml:"paths"`
+	}
+	var spec document
+	if err := yaml.Unmarshal(openAPISpec, &spec); err != nil {
+		t.Fatalf("parse embedded OpenAPI: %v", err)
+	}
+	if spec.OpenAPI != "3.1.0" {
+		t.Fatalf("OpenAPI version = %q", spec.OpenAPI)
+	}
+	root, err := os.ReadFile(filepath.Join("..", "..", "openapi.yaml"))
+	if err != nil {
+		t.Fatalf("read root OpenAPI: %v", err)
+	}
+	if !bytes.Equal(root, openAPISpec) {
+		t.Fatal("root openapi.yaml differs from internal/api/openapi.yaml")
+	}
+
+	expected := map[string][]string{
+		"/healthz":                                      {"get"},
+		"/openapi.yaml":                                 {"get"},
+		"/api/v1/tasks":                                 {"get", "post"},
+		"/api/v1/tasks/{task_id}":                       {"get"},
+		"/api/v1/tasks/{task_id}/context":               {"get"},
+		"/api/v1/tasks/{task_id}/subtasks":              {"get", "post"},
+		"/api/v1/tasks/{task_id}/subtasks/{subtask_id}": {"patch"},
+		"/api/v1/tasks/{task_id}/decisions":             {"post"},
+		"/api/v1/tasks/{task_id}/artifacts":             {"post"},
+		"/api/v1/tasks/{task_id}/attachments":           {"post"},
+		"/api/v1/tasks/{task_id}/transcripts/import":    {"post"},
+		"/api/v1/tasks/{task_id}/claim":                 {"post"},
+		"/api/v1/tasks/{task_id}/heartbeat":             {"post"},
+		"/api/v1/tasks/{task_id}/checkpoints":           {"post"},
+		"/api/v1/tasks/{task_id}/handoffs":              {"post"},
+		"/api/v1/tasks/{task_id}/release":               {"post"},
+		"/api/v1/tasks/{task_id}/complete":              {"post"},
+		"/api/v1/artifacts/{artifact_id}/download":      {"get"},
+		"/api/v1/events/stream":                         {"get"},
+		"/api/v1/city":                                  {"get"},
+		"/api/v1/workspace":                             {"get"},
+		"/api/v1/workspace/export":                      {"get"},
+		"/api/v1/workspace/import":                      {"post"},
+		"/api/v1/agents/connect":                        {"post"},
+		"/api/v1/agents/me":                             {"get"},
+	}
+	if len(spec.Paths) != len(expected) {
+		t.Fatalf("OpenAPI paths = %d, want %d", len(spec.Paths), len(expected))
+	}
+	for path, methods := range expected {
+		actualMethods, ok := spec.Paths[path]
+		if !ok {
+			t.Errorf("OpenAPI missing route %s", path)
+			continue
+		}
+		var actual []string
+		for method := range actualMethods {
+			if method != "parameters" {
+				actual = append(actual, strings.ToLower(method))
+			}
+		}
+		sort.Strings(actual)
+		sort.Strings(methods)
+		if !reflect.DeepEqual(actual, methods) {
+			t.Errorf("OpenAPI methods for %s = %v, want %v", path, actual, methods)
+		}
+	}
+
+	ts := newTestServer(t)
+	status, data := ts.request(t, http.MethodGet, "/openapi.yaml", "", "", nil)
+	if status != http.StatusOK || !bytes.Equal(data, root) {
+		t.Fatalf("served OpenAPI status=%d and body match=%v", status, bytes.Equal(data, root))
 	}
 }

@@ -25,7 +25,7 @@ func (s *Store) ListTasks(ctx context.Context) ([]domain.Task, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var tasks []domain.Task
+	tasks := make([]domain.Task, 0)
 	for rows.Next() {
 		t, err := scanTask(rows)
 		if err != nil {
@@ -89,6 +89,14 @@ func (s *Store) GetTaskContext(ctx context.Context, taskID string) (domain.TaskC
 	if err != nil {
 		return domain.TaskContext{}, err
 	}
+	handoffs, err := s.listHandoffs(ctx, taskID)
+	if err != nil {
+		return domain.TaskContext{}, err
+	}
+	executions, err := s.ListExecutions(ctx, taskID)
+	if err != nil {
+		return domain.TaskContext{}, err
+	}
 	activeExecution, activeLease, err := s.ActiveExecution(ctx, taskID)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return domain.TaskContext{}, err
@@ -96,8 +104,10 @@ func (s *Store) GetTaskContext(ctx context.Context, taskID string) (domain.TaskC
 	result := domain.TaskContext{
 		Task:         task,
 		Subtasks:     subtasks,
+		Handoffs:     handoffs,
 		Decisions:    decisions,
 		Artifacts:    artifacts,
+		Executions:   executions,
 		RecentEvents: events,
 	}
 	if err == nil {
@@ -120,7 +130,7 @@ func (s *Store) ListSubtasks(ctx context.Context, taskID string) ([]domain.Subta
 		return nil, err
 	}
 	defer rows.Close()
-	var result []domain.Subtask
+	result := make([]domain.Subtask, 0)
 	for rows.Next() {
 		var st domain.Subtask
 		if err := rows.Scan(&st.ID, &st.WorkspaceID, &st.TaskID, &st.Title, &st.Description,

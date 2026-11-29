@@ -4,16 +4,21 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"mime"
+	"mime/multipart"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +26,13 @@ import (
 	"github.com/RayLSun/shendu/internal/domain"
 	"github.com/RayLSun/shendu/internal/store"
 )
+
+//go:embed openapi.yaml
+var openAPISpec []byte
+
+// eventHeartbeatInterval is a variable so tests can verify the SSE heartbeat
+// without making the normal test suite wait for the production 15s cadence.
+var eventHeartbeatInterval = 15 * time.Second
 
 type Server struct {
 	store   *store.Store
@@ -38,16 +50,26 @@ func New(st *store.Store, web fs.FS, baseURL string) *Server {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
+	mux.HandleFunc("GET /openapi.yaml", s.handleOpenAPI)
 	mux.HandleFunc("GET /api/v1/tasks", s.handleListTasks)
 	mux.HandleFunc("POST /api/v1/tasks", s.handleCreateTask)
 	mux.HandleFunc("GET /api/v1/tasks/{task_id}", s.handleGetTask)
 	mux.HandleFunc("GET /api/v1/tasks/{task_id}/context", s.handleTaskContext)
+	mux.HandleFunc("GET /api/v1/tasks/{task_id}/subtasks", s.handleListSubtasks)
+	mux.HandleFunc("POST /api/v1/tasks/{task_id}/subtasks", s.handleCreateSubtask)
+	mux.HandleFunc("PATCH /api/v1/tasks/{task_id}/subtasks/{subtask_id}", s.handleUpdateSubtask)
+	mux.HandleFunc("POST /api/v1/tasks/{task_id}/decisions", s.handleCreateDecision)
+	mux.HandleFunc("POST /api/v1/tasks/{task_id}/artifacts", s.handleCreateArtifact)
+	mux.HandleFunc("POST /api/v1/tasks/{task_id}/transcripts/import", s.handleImportTranscript)
+	mux.HandleFunc("POST /api/v1/tasks/{task_id}/attachments", s.handleUploadAttachment)
 	mux.HandleFunc("POST /api/v1/tasks/{task_id}/claim", s.handleClaim)
 	mux.HandleFunc("POST /api/v1/tasks/{task_id}/heartbeat", s.handleHeartbeat)
 	mux.HandleFunc("POST /api/v1/tasks/{task_id}/checkpoints", s.handleCheckpoint)
 	mux.HandleFunc("POST /api/v1/tasks/{task_id}/handoffs", s.handleHandoff)
 	mux.HandleFunc("POST /api/v1/tasks/{task_id}/release", s.handleRelease)
 	mux.HandleFunc("POST /api/v1/tasks/{task_id}/complete", s.handleComplete)
+	mux.HandleFunc("GET /api/v1/artifacts/{artifact_id}/download", s.handleDownloadArtifact)
+	mux.HandleFunc("GET /api/v1/events/stream", s.handleEventStream)
 	mux.HandleFunc("GET /api/v1/city", s.handleCity)
 	mux.HandleFunc("GET /api/v1/workspace", s.handleWorkspace)
 	mux.HandleFunc("GET /api/v1/workspace/export", s.handleExport)
@@ -67,6 +89,13 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		"workspace":  s.store.WorkspaceID(),
 		"local_only": true,
 	})
+}
+
+func (s *Server) handleOpenAPI(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(openAPISpec)
 }
 
 func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
@@ -91,12 +120,270 @@ func (s *Server) handleTaskContext(w http.ResponseWriter, r *http.Request) {
 	s.handleGetTask(w, r)
 }
 
-func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
-	actor := domain.Actor{Type: domain.ActorUser, ID: s.store.OwnerID()}
-	if agent, err := s.optionalAgent(r); err == nil && agent.ID != "" {
-		actor = domain.Actor{Type: domain.ActorAgent, ID: agent.ID}
-	} else if err != nil {
+func (s *Server) handleListSubtasks(w http.ResponseWriter, r *http.Request) {
+	taskID := r.PathValue("task_id")
+	if _, err := s.store.GetTask(r.Context(), taskID); err != nil {
 		writeStoreError(w, err)
+		return
+	}
+	subtasks, err := s.store.ListSubtasks(r.Context(), taskID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"subtasks": subtasks})
+}
+
+func (s *Server) handleCreateSubtask(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.writeActor(w, r)
+	if !ok {
+		return
+	}
+	var req domain.CreateSubtaskRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	subtask, err := s.store.AddSubtask(r.Context(), r.PathValue("task_id"), actor, req, requestID(r))
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, subtask)
+}
+
+func (s *Server) handleUpdateSubtask(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.writeActor(w, r)
+	if !ok {
+		return
+	}
+	var req domain.UpdateSubtaskRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	subtask, err := s.store.UpdateSubtask(r.Context(), r.PathValue("task_id"), r.PathValue("subtask_id"), actor, req, requestID(r))
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, subtask)
+}
+
+func (s *Server) handleCreateDecision(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.writeActor(w, r)
+	if !ok {
+		return
+	}
+	var req domain.CreateDecisionRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	decision, err := s.store.CreateDecision(r.Context(), r.PathValue("task_id"), actor, req, requestID(r))
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, decision)
+}
+
+func (s *Server) handleCreateArtifact(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.writeActor(w, r)
+	if !ok {
+		return
+	}
+	var req domain.CreateArtifactRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	artifact, event, err := s.store.RegisterArtifact(r.Context(), r.PathValue("task_id"), actor, req, requestID(r))
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"artifact": artifact, "event": event})
+}
+
+func (s *Server) handleImportTranscript(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.writeActor(w, r)
+	if !ok {
+		return
+	}
+	var req domain.ImportTranscriptRequest
+	if err := decodeJSONLimit(r, &req, 20<<20); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	result, err := s.store.ImportTranscriptContent(r.Context(), r.PathValue("task_id"), actor, req, requestID(r))
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, result)
+}
+
+func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.writeActor(w, r)
+	if !ok {
+		return
+	}
+	if err := r.ParseMultipartForm(1 << 20); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_multipart", err.Error())
+		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "missing_file", "multipart field \"file\" is required")
+		return
+	}
+	defer file.Close()
+	data, err := readMultipartFile(file, 32<<20)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_file", err.Error())
+		return
+	}
+	title := strings.TrimSpace(r.FormValue("title"))
+	if title == "" {
+		title = header.Filename
+	}
+	contentType := strings.TrimSpace(header.Header.Get("Content-Type"))
+	if contentType == "" {
+		contentType = http.DetectContentType(data)
+	}
+	artifact, event, err := s.store.RegisterAttachment(
+		r.Context(), r.PathValue("task_id"), actor, title, header.Filename,
+		contentType, data, requestID(r),
+	)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"artifact": artifact, "event": event})
+}
+
+func (s *Server) handleDownloadArtifact(w http.ResponseWriter, r *http.Request) {
+	artifact, err := s.store.GetArtifactByID(r.Context(), r.PathValue("artifact_id"))
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	var path, downloadName, contentType string
+	switch artifact.Kind {
+	case "attachment":
+		path, err = s.store.AttachmentPath(artifact.ID)
+		metadata := decodeMetadata(artifact.Metadata)
+		downloadName = stringMetadata(metadata, "original_name")
+		contentType = stringMetadata(metadata, "mime_type")
+	case "transcript":
+		metadata := decodeMetadata(artifact.Metadata)
+		format := stringMetadata(metadata, "format")
+		path, err = s.store.TranscriptPath(artifact.ID, format)
+		downloadName = artifact.Title + "." + format
+		if format == "jsonl" {
+			contentType = "application/x-ndjson"
+		} else {
+			contentType = "application/json"
+		}
+	default:
+		writeError(w, http.StatusConflict, "artifact_not_stored", "external artifacts must be fetched from their own URI")
+		return
+	}
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeStoreError(w, store.ErrNotFound)
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "artifact_read_failed", err.Error())
+		return
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "artifact_read_failed", err.Error())
+		return
+	}
+	if downloadName == "" || downloadName == "." {
+		downloadName = artifact.ID
+	}
+	if contentType == "" {
+		contentType = mime.TypeByExtension(filepath.Ext(downloadName))
+	}
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(downloadName)}))
+	http.ServeContent(w, r, filepath.Base(downloadName), info.ModTime(), file)
+}
+
+func (s *Server) handleEventStream(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "stream_unsupported", "HTTP streaming is unavailable")
+		return
+	}
+	cursor, err := streamCursor(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_cursor", err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache, no-transform")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	heartbeat := time.NewTicker(eventHeartbeatInterval)
+	defer heartbeat.Stop()
+	for {
+		events, err := s.store.ListEventsAfter(r.Context(), cursor, 200)
+		if err != nil {
+			if r.Context().Err() != nil {
+				return
+			}
+			_, _ = fmt.Fprintf(w, "event: error\ndata: %s\n\n", mustJSONString(map[string]string{"error": err.Error()}))
+			flusher.Flush()
+			return
+		}
+		for _, item := range events {
+			data, err := json.Marshal(item)
+			if err != nil {
+				return
+			}
+			_, _ = fmt.Fprintf(w, "id: %d\ndata: %s\n\n", item.Sequence, data)
+			cursor = item.Sequence
+		}
+		if len(events) > 0 {
+			flusher.Flush()
+			continue
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ticker.C:
+		case <-heartbeat.C:
+			_, _ = io.WriteString(w, ": heartbeat\n\n")
+			flusher.Flush()
+		}
+	}
+}
+
+func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.writeActor(w, r)
+	if !ok {
 		return
 	}
 	var req domain.CreateTaskRequest
@@ -241,7 +528,12 @@ func (s *Server) handleCity(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, city.Build(tasks, counts))
+	dependencies, err := s.store.DependencyMap(r.Context())
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, city.BuildWithDependencies(tasks, counts, dependencies))
 }
 
 func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
@@ -264,6 +556,10 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRemote(r.RemoteAddr) {
+		writeError(w, http.StatusForbidden, "loopback_only", "workspace import is only available on the local machine")
+		return
+	}
 	var pkg domain.ExportPackage
 	if err := decodeJSON(r, &pkg); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
@@ -349,6 +645,22 @@ func (s *Server) optionalAgent(r *http.Request) (domain.Agent, error) {
 	return agent, nil
 }
 
+func (s *Server) writeActor(w http.ResponseWriter, r *http.Request) (domain.Actor, bool) {
+	agent, err := s.optionalAgent(r)
+	if err != nil {
+		writeStoreError(w, err)
+		return domain.Actor{}, false
+	}
+	if agent.ID != "" {
+		return domain.Actor{Type: domain.ActorAgent, ID: agent.ID}, true
+	}
+	if !isLoopbackRemote(r.RemoteAddr) {
+		writeStoreError(w, store.ErrUnauthorized)
+		return domain.Actor{}, false
+	}
+	return domain.Actor{Type: domain.ActorUser, ID: s.store.OwnerID()}, true
+}
+
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.NotFound(w, r)
@@ -381,7 +693,11 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 }
 
 func decodeJSON(r *http.Request, target any) error {
-	decoder := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 8<<20))
+	return decodeJSONLimit(r, target, 8<<20)
+}
+
+func decodeJSONLimit(r *http.Request, target any, limit int64) error {
+	decoder := json.NewDecoder(http.MaxBytesReader(nil, r.Body, limit))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {
 		return fmt.Errorf("decode request: %w", err)
@@ -391,6 +707,55 @@ func decodeJSON(r *http.Request, target any) error {
 		return errors.New("request body must contain a single JSON object")
 	}
 	return nil
+}
+
+func readMultipartFile(file multipart.File, maxBytes int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(file, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("file exceeds %d bytes", maxBytes)
+	}
+	return data, nil
+}
+
+func decodeMetadata(raw string) map[string]any {
+	var result map[string]any
+	if strings.TrimSpace(raw) == "" || json.Unmarshal([]byte(raw), &result) != nil {
+		return map[string]any{}
+	}
+	return result
+}
+
+func stringMetadata(metadata map[string]any, key string) string {
+	if value, ok := metadata[key].(string); ok {
+		return strings.TrimSpace(value)
+	}
+	return ""
+}
+
+func streamCursor(r *http.Request) (int64, error) {
+	raw := strings.TrimSpace(r.URL.Query().Get("after"))
+	if raw == "" {
+		raw = strings.TrimSpace(r.Header.Get("Last-Event-ID"))
+	}
+	if raw == "" {
+		return 0, nil
+	}
+	cursor, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || cursor < 0 {
+		return 0, errors.New("event cursor must be a non-negative integer")
+	}
+	return cursor, nil
+}
+
+func mustJSONString(value any) string {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return `{"error":"json encoding failed"}`
+	}
+	return string(data)
 }
 
 func decodeJSONAllowEmpty(r *http.Request, target any) error {

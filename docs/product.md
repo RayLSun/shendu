@@ -4,7 +4,7 @@
 
 神都是一个 Agent 无关的持久任务城邦：把持续性项目变成大楼，把子任务变成楼层，把 Agent 的每次执行变成房间。
 
-神都不运行 Agent，也不抓取 Agent 的会话。它保存任务的结构化状态、执行检查点和交接包，让不同 Agent 可以在离开后由另一个 Agent 接续工作。
+神都不运行 Agent，也不自动抓取 Agent 的完整会话。它保存任务的结构化状态、执行检查点和交接包，让不同 Agent 可以在离开后由另一个 Agent 接续工作。
 
 ## 2. 第一版要解决的问题
 
@@ -20,7 +20,7 @@
 
 第一版只聚焦三件事：
 
-1. **任务记录**：保存项目、楼层、执行、事件、决策、产物和交接；
+1. **任务记录**：保存项目、楼层、执行、事件、决策、产物、附件和交接；
 2. **跨 Agent 交接**：新 Agent 通过结构化上下文继续已有工作；
 3. **城市展示**：由任务语义自动生成可旋转、可缩放的 3D 沙盘。
 
@@ -31,11 +31,13 @@
 - 单用户、无账号系统；
 - SQLite 本地存储；
 - Go 单二进制服务，内嵌 React Web UI；
-- 只监听 `127.0.0.1` 或其它 loopback 地址；
-- 同机 Agent 通过 CLI 和本地 REST API 接入；
+- 只监听 `127.0.0.1` 或其他 loopback 地址；
+- 同机 Agent 通过 CLI、本地 REST 或 stdio MCP 接入；
+- 提供 OpenAPI 和 Go SDK；
 - 不提供 VPS、公网域名、反向代理或远程自托管能力；
 - 不执行 Agent、不管理模型 API Key、不调度任务；
-- 支持显式 Workspace JSON 导出和导入。
+- 支持显式 Workspace JSON 导出和导入；
+- 支持本地附件、转录文件和 SQLite 备份。
 
 ### 未来云端版 `shendu-cloud`
 
@@ -56,9 +58,10 @@
 | 房间/施工记录 | Execution | 某个 Agent 的一次执行或会话 |
 | 施工日志 | Event | 追加写入的状态变化和关键动作 |
 | 档案 | Decision | 已记录的关键决策及原因 |
-| 资料引用 | Artifact | 文件、URL 或其他产物索引 |
-| 交接包 | Handoff | 给下一位 Agent 的高信号上下文快照 |
+| 资料引用 | Artifact | 文件、URL、附件或转录等产物索引 |
+| 交班记录 | Handoff | 给下一位 Agent 的高信号上下文快照 |
 | 城邦 | Workspace | 当前本地版本中的单用户数据边界 |
+| 道路 | TaskDependency | 任务之间的语义依赖 |
 
 建筑原型、城区颜色和楼层数量只影响展示，不改变任务事实。
 
@@ -66,18 +69,19 @@
 
 1. 用户或 Agent 创建 Task；
 2. Agent 运行 `shendu task list --agent <name>` 查找未完工大楼；
-3. Agent 读取 `task context`，获取 Brief、Subtask、最新 Handoff、事件和租约；
+3. Agent 读取 `task context`，获取 Brief、Subtask、最新 Handoff、事件、决策、产物和租约；
 4. Agent 调用 `task claim` 获得默认 30 分钟的写租约；
 5. Agent 在神都之外完成工作；
 6. Agent 在关键阶段写 `checkpoint`，必要时发送 `heartbeat`；
-7. Agent 调用 `handoff` 写入已完成、未完成、失败尝试、风险和下一步，同时释放租约；
-8. 下一位 Agent 领取同一任务并继续；
-9. Agent 调用 `complete` 结束任务；
-10. Web UI 每 10 秒重新拉取城市数据并更新建筑状态。
+7. Agent 按需写 `decision`、登记 `artifact`、上传附件或显式导入会话转录；
+8. Agent 调用 `handoff` 写入已完成、未完成、失败尝试、风险和下一步，同时释放租约；
+9. 未完成时，下一位 Agent 领取同一任务并继续；
+10. 任务完成时，执行者在 `handoff` 释放租约后再次 `claim`，再调用 `complete` 结束任务；
+11. Web 优先通过 SSE 接收刷新信号，并在 250ms 防抖后重新拉取数据；SSE 不可用时由 10 秒轮询兜底。
 
 ## 6. 可靠性原则
 
-- **主动写入**：Agent 负责在关键节点写入事实，神都不读取聊天窗口；
+- **主动写入**：Agent 负责在关键节点写入事实，神都不自动读取聊天窗口；
 - **追加历史**：关键写操作产生 Event，不静默覆盖历史；
 - **幂等重试**：支持 `Idempotency-Key`，相同请求重放不会重复创建业务结果；
 - **短期租约**：同一任务默认只有一个有效写租约，租约过期后可被其他 Agent 接管；
@@ -90,37 +94,42 @@
 - 3D 城市是语义数据的投影，不是任务事实源；
 - 建筑由 Task 数据自动生成，不手工写入坐标；
 - 中央宫殿表示 Owner 居所；
-- 宫殿外围保留 `40` 个世界单位的净空，满足至少两栋大楼宽度的要求；
+- 宫殿外围保留至少两栋大楼宽度的净空；
 - 新任务只寻找新地块，不移动已有建筑；
 - 首版提供六类建筑原型和五类城区色彩；
 - 状态使用独立灯光、符号和标签表达，不与城区色混淆；
-- Web 当前使用 10 秒轮询，尚未实现 SSE/WebSocket。
+- Task 依赖关系在城中生成道路；
+- Web 支持搜索、城区筛选、状态筛选和完整建筑档案。
 
-## 8. 当前可用与未实现
-
-已实现：
+## 8. 当前可用能力
 
 - 默认 Workspace 与 `神都 v1.0` 种子任务；
 - Task 创建和查询；
 - Agent connect 与 Token 哈希存储；
 - Claim、Heartbeat、Checkpoint、Handoff、Release、Complete；
+- Subtask 创建与更新；
+- Decision 和 Artifact 记录；
+- 附件上传与下载；
+- JSON/JSONL 会话转录显式导入；
+- Task 依赖与城市道路；
 - 租约冲突、过期接管和幂等重放；
 - Workspace 导出/导入；
-- REST、CLI、Web 城市沙盘和任务详情。
+- SQLite 自动/手动备份、恢复和清理；
+- SSE 实时刷新与轮询兜底；
+- CLI、REST、stdio MCP、OpenAPI、Go SDK 和 Web UI。
 
-尚未实现：
+## 9. 明确不在本地第一版内
 
-- MCP；
-- OpenAPI 文件；
-- Decision/Artifact 写接口；
-- Subtask 更新接口；
-- 完整附件文件存储；
-- 自动备份；
-- SSE/WebSocket；
-- 用户账号和多用户；
-- 云端版和自动同步。
+- 用户注册、登录和多用户账号；
+- PostgreSQL 云端服务；
+- 多设备同步；
+- VPS、公网域名和远程访问；
+- 自动捕获完整 Agent 会话；
+- hooks、日志导入和自动会话导入；
+- 自动启动或调度 Agent；
+- 细粒度权限 scopes 管理界面和 Token 撤销 UI。
 
-## 9. 成功标准
+## 10. 成功标准
 
 第一版应能证明：
 

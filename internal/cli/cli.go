@@ -8,11 +8,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -20,8 +22,10 @@ import (
 
 	"github.com/RayLSun/shendu/internal/api"
 	"github.com/RayLSun/shendu/internal/domain"
+	"github.com/RayLSun/shendu/internal/mcp"
 	"github.com/RayLSun/shendu/internal/store"
 	"github.com/RayLSun/shendu/internal/webui"
+	sdclient "github.com/RayLSun/shendu/pkg/client"
 )
 
 const defaultBaseURL = "http://127.0.0.1:8787"
@@ -54,6 +58,20 @@ func Run(args []string) int {
 		err = runCheckpoint(args[1:])
 	case "handoff":
 		err = runHandoff(args[1:])
+	case "mcp":
+		err = runMCP(args[1:])
+	case "subtask":
+		err = runSubtask(args[1:])
+	case "decision":
+		err = runDecision(args[1:])
+	case "artifact":
+		err = runArtifact(args[1:])
+	case "attachment":
+		err = runAttachment(args[1:])
+	case "transcript":
+		err = runTranscript(args[1:])
+	case "events":
+		err = runEvents(args[1:])
 	case "workspace":
 		err = runWorkspace(args[1:])
 	case "version":
@@ -73,7 +91,9 @@ func printHelp() {
 
 用法:
   shendu serve [--addr 127.0.0.1:8787] [--db PATH] [--no-seed]
+              [--backup-dir PATH] [--backup-interval 24h] [--backup-keep 7]
   shendu connect --agent codex --kind codex [--platform darwin] [--no-start]
+  shendu mcp --agent codex [--url URL] [--no-start]
   shendu task list --agent codex [--json]
   shendu task create --title TITLE [--agent codex] [--summary TEXT] [--subtasks "A,B"]
   shendu task context TASK_ID --agent codex [--json]
@@ -83,8 +103,18 @@ func printHelp() {
   shendu heartbeat TASK_ID --agent codex
   shendu checkpoint TASK_ID --agent codex --summary "..." [--next "..."] [--progress 50]
   shendu handoff TASK_ID --agent codex --goal "..." --status "..." [--next "..."]
+  shendu subtask add TASK_ID --agent codex --title "..."
+  shendu subtask update TASK_ID SUBTASK_ID --agent codex [--status done]
+  shendu decision add TASK_ID --agent codex --title "..." --decision "..."
+  shendu artifact add TASK_ID --agent codex --kind file --title "..." --uri "..."
+  shendu attachment add TASK_ID --agent codex --file PATH [--title "..."]
+  shendu transcript import TASK_ID --agent codex --file PATH --source codex
+  shendu events watch --agent codex [--after CURSOR] [--json]
   shendu workspace export [--output FILE]
   shendu workspace import FILE
+  shendu workspace backup [--db PATH] [--backup-dir PATH] [--json]
+  shendu workspace restore BACKUP.db --yes [--db PATH]
+  shendu workspace prune [--backup-dir PATH] [--keep 7]
 
 Agent 凭证保存在本机配置目录，权限为 0600；不要把 token 粘进提示词或 shell 历史。
 `)
@@ -95,12 +125,24 @@ func runServe(args []string) error {
 	fs.SetOutput(os.Stderr)
 	addr := fs.String("addr", "127.0.0.1:8787", "listen address (loopback only)")
 	dbPath := fs.String("db", defaultDBPath(), "SQLite database path")
+	backupDir := fs.String("backup-dir", "", "database backup directory (default: <db-dir>/backups)")
+	backupInterval := fs.Duration("backup-interval", 24*time.Hour, "automatic database backup interval; 0 disables it")
+	backupKeep := fs.Int("backup-keep", 7, "number of automatic database backups to retain")
 	noSeed := fs.Bool("no-seed", false, "do not seed the first city")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	if !isLoopbackListen(*addr) {
 		return fmt.Errorf("local shendu-core may only listen on loopback, got %s", *addr)
+	}
+	if *backupInterval < 0 {
+		return errors.New("--backup-interval cannot be negative")
+	}
+	if *backupKeep < 1 {
+		return errors.New("--backup-keep must be at least 1")
+	}
+	if strings.TrimSpace(*backupDir) == "" {
+		*backupDir = defaultBackupDir(*dbPath)
 	}
 	if err := os.MkdirAll(filepath.Dir(*dbPath), 0o700); err != nil {
 		return fmt.Errorf("create data directory: %w", err)
@@ -110,7 +152,8 @@ func runServe(args []string) error {
 		return err
 	}
 	defer st.Close()
-	ctx := context.Background()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
 	if err := st.Migrate(ctx); err != nil {
 		return err
 	}
@@ -121,6 +164,9 @@ func runServe(args []string) error {
 		if err := st.Seed(ctx); err != nil {
 			return err
 		}
+	}
+	if *backupInterval > 0 {
+		go runAutomaticBackups(ctx, st, *backupDir, *backupInterval, *backupKeep)
 	}
 	fsys, err := webui.FS()
 	if err != nil {
@@ -133,9 +179,56 @@ func runServe(args []string) error {
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- server.ListenAndServe()
+	}()
 	fmt.Printf("神都已启动: http://%s\n", *addr)
 	fmt.Println("只监听本机回环地址；Agent 只可通过本机 CLI/REST 接入。")
-	return server.ListenAndServe()
+	if *backupInterval > 0 {
+		fmt.Printf("数据库自动备份: %s，每 %s 保留 %d 份（不含附件和转录文件）。\n", *backupDir, backupInterval.String(), *backupKeep)
+	}
+	select {
+	case err := <-errCh:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			return err
+		}
+		err := <-errCh
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	}
+}
+
+func runAutomaticBackups(ctx context.Context, st *store.Store, directory string, interval time.Duration, keep int) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			info, err := st.Backup(ctx, directory)
+			if err != nil {
+				if ctx.Err() == nil {
+					fmt.Fprintf(os.Stderr, "自动备份失败: %v\n", err)
+				}
+				continue
+			}
+			if err := store.PruneBackups(directory, keep); err != nil {
+				fmt.Fprintf(os.Stderr, "清理旧备份失败: %v\n", err)
+			}
+			fmt.Fprintf(os.Stderr, "自动备份完成: %s (%d bytes)\n", info.Path, info.Size)
+		}
+	}
 }
 
 func runConnect(args []string) error {
@@ -510,9 +603,367 @@ func runHandoff(args []string) error {
 	return nil
 }
 
+func runMCP(args []string) error {
+	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	agent := fs.String("agent", "codex", "agent name")
+	baseURL := fs.String("url", "", "override server URL")
+	noStart := fs.Bool("no-start", false, "do not auto-start a local server")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	cfg, err := loadAgent(*agent, *baseURL)
+	if err != nil {
+		return err
+	}
+	if !*noStart {
+		if err := ensureServer(cfg.BaseURL); err != nil {
+			return err
+		}
+	}
+	server := mcp.New(sdclient.New(cfg.BaseURL, cfg.Token), "0.1.0-local")
+	return server.Serve(context.Background(), os.Stdin, os.Stdout)
+}
+
+func runSubtask(args []string) error {
+	if len(args) == 0 {
+		return errors.New("subtask requires add or update")
+	}
+	switch args[0] {
+	case "add":
+		fs := flag.NewFlagSet("subtask add", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		agent := fs.String("agent", "codex", "agent name")
+		baseURL := fs.String("url", "", "override server URL")
+		title := fs.String("title", "", "subtask title")
+		description := fs.String("description", "", "subtask description")
+		status := fs.String("status", "", "subtask status")
+		order := fs.Int("order", -1, "display order")
+		asJSON := fs.Bool("json", false, "print JSON")
+		if err := parseFlags(fs, args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 1 {
+			return errors.New("usage: shendu subtask add TASK_ID --agent codex --title ...")
+		}
+		if strings.TrimSpace(*title) == "" {
+			return errors.New("--title is required")
+		}
+		cfg, err := loadAgent(*agent, *baseURL)
+		if err != nil {
+			return err
+		}
+		req := domain.CreateSubtaskRequest{Title: *title, Description: *description, Status: *status}
+		if *order >= 0 {
+			req.Order = order
+		}
+		var result domain.Subtask
+		endpoint := cfg.BaseURL + "/api/v1/tasks/" + url.PathEscape(fs.Arg(0)) + "/subtasks"
+		if err := doJSON(http.MethodPost, endpoint, cfg.Token, newRequestID(), req, &result); err != nil {
+			return err
+		}
+		if *asJSON {
+			return printJSON(result)
+		}
+		fmt.Printf("楼层已创建: %s\nSubtask ID: %s\n", result.Title, result.ID)
+		return nil
+	case "update":
+		fs := flag.NewFlagSet("subtask update", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		agent := fs.String("agent", "codex", "agent name")
+		baseURL := fs.String("url", "", "override server URL")
+		title := fs.String("title", "", "new subtask title")
+		description := fs.String("description", "", "new description")
+		status := fs.String("status", "", "new status")
+		order := fs.Int("order", -1, "new display order")
+		asJSON := fs.Bool("json", false, "print JSON")
+		if err := parseFlags(fs, args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 2 {
+			return errors.New("usage: shendu subtask update TASK_ID SUBTASK_ID --agent codex [--status done]")
+		}
+		cfg, err := loadAgent(*agent, *baseURL)
+		if err != nil {
+			return err
+		}
+		req := domain.UpdateSubtaskRequest{}
+		if *title != "" {
+			req.Title = title
+		}
+		if *description != "" {
+			req.Description = description
+		}
+		if *status != "" {
+			req.Status = status
+		}
+		if *order >= 0 {
+			req.Order = order
+		}
+		var result domain.Subtask
+		endpoint := cfg.BaseURL + "/api/v1/tasks/" + url.PathEscape(fs.Arg(0)) + "/subtasks/" + url.PathEscape(fs.Arg(1))
+		if err := doJSON(http.MethodPatch, endpoint, cfg.Token, newRequestID(), req, &result); err != nil {
+			return err
+		}
+		if *asJSON {
+			return printJSON(result)
+		}
+		fmt.Printf("楼层已更新: %s [%s]\n", result.Title, result.Status)
+		return nil
+	default:
+		return fmt.Errorf("unknown subtask subcommand %q", args[0])
+	}
+}
+
+func runDecision(args []string) error {
+	if len(args) == 0 || args[0] != "add" {
+		return errors.New("usage: shendu decision add TASK_ID --agent codex --title ... --decision ...")
+	}
+	fs := flag.NewFlagSet("decision add", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	agent := fs.String("agent", "codex", "agent name")
+	baseURL := fs.String("url", "", "override server URL")
+	title := fs.String("title", "", "decision title")
+	contextText := fs.String("context", "", "decision context")
+	decision := fs.String("decision", "", "decision content")
+	rationale := fs.String("rationale", "", "decision rationale")
+	asJSON := fs.Bool("json", false, "print JSON")
+	if err := parseFlags(fs, args[1:]); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("usage: shendu decision add TASK_ID --agent codex --title ... --decision ...")
+	}
+	if strings.TrimSpace(*title) == "" || strings.TrimSpace(*decision) == "" {
+		return errors.New("--title and --decision are required")
+	}
+	cfg, err := loadAgent(*agent, *baseURL)
+	if err != nil {
+		return err
+	}
+	req := domain.CreateDecisionRequest{Title: *title, Context: *contextText, Decision: *decision, Rationale: *rationale}
+	var result domain.Decision
+	endpoint := cfg.BaseURL + "/api/v1/tasks/" + url.PathEscape(fs.Arg(0)) + "/decisions"
+	if err := doJSON(http.MethodPost, endpoint, cfg.Token, newRequestID(), req, &result); err != nil {
+		return err
+	}
+	if *asJSON {
+		return printJSON(result)
+	}
+	fmt.Printf("决策已记录: %s\nDecision ID: %s\n", result.Title, result.ID)
+	return nil
+}
+
+func runArtifact(args []string) error {
+	if len(args) == 0 || args[0] != "add" {
+		return errors.New("usage: shendu artifact add TASK_ID --agent codex --kind ... --title ... --uri ...")
+	}
+	fs := flag.NewFlagSet("artifact add", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	agent := fs.String("agent", "codex", "agent name")
+	baseURL := fs.String("url", "", "override server URL")
+	kind := fs.String("kind", "file", "artifact kind")
+	title := fs.String("title", "", "artifact title")
+	uri := fs.String("uri", "", "external artifact URI")
+	executionID := fs.String("execution-id", "", "related execution ID")
+	metadataJSON := fs.String("metadata", "", "JSON object metadata")
+	asJSON := fs.Bool("json", false, "print JSON")
+	if err := parseFlags(fs, args[1:]); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("usage: shendu artifact add TASK_ID --agent codex --kind ... --title ... --uri ...")
+	}
+	if strings.TrimSpace(*title) == "" || strings.TrimSpace(*uri) == "" {
+		return errors.New("--title and --uri are required")
+	}
+	metadata := map[string]any(nil)
+	if strings.TrimSpace(*metadataJSON) != "" {
+		if err := json.Unmarshal([]byte(*metadataJSON), &metadata); err != nil {
+			return fmt.Errorf("--metadata must be a JSON object: %w", err)
+		}
+	}
+	cfg, err := loadAgent(*agent, *baseURL)
+	if err != nil {
+		return err
+	}
+	req := domain.CreateArtifactRequest{Kind: *kind, Title: *title, URI: *uri, Metadata: metadata}
+	if *executionID != "" {
+		req.ExecutionID = executionID
+	}
+	var response struct {
+		Artifact domain.Artifact `json:"artifact"`
+		Event    domain.Event    `json:"event"`
+	}
+	endpoint := cfg.BaseURL + "/api/v1/tasks/" + url.PathEscape(fs.Arg(0)) + "/artifacts"
+	if err := doJSON(http.MethodPost, endpoint, cfg.Token, newRequestID(), req, &response); err != nil {
+		return err
+	}
+	if *asJSON {
+		return printJSON(response)
+	}
+	fmt.Printf("产物已登记: %s\nArtifact ID: %s\nURI: %s\n", response.Artifact.Title, response.Artifact.ID, response.Artifact.URI)
+	return nil
+}
+
+func runAttachment(args []string) error {
+	if len(args) == 0 || args[0] != "add" {
+		return errors.New("usage: shendu attachment add TASK_ID --agent codex --file PATH")
+	}
+	fs := flag.NewFlagSet("attachment add", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	agent := fs.String("agent", "codex", "agent name")
+	baseURL := fs.String("url", "", "override server URL")
+	filePath := fs.String("file", "", "local file to upload")
+	title := fs.String("title", "", "attachment title")
+	contentType := fs.String("content-type", "", "MIME type override")
+	asJSON := fs.Bool("json", false, "print JSON")
+	if err := parseFlags(fs, args[1:]); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("usage: shendu attachment add TASK_ID --agent codex --file PATH")
+	}
+	if strings.TrimSpace(*filePath) == "" {
+		return errors.New("--file is required")
+	}
+	data, err := os.ReadFile(*filePath)
+	if err != nil {
+		return err
+	}
+	if len(data) == 0 {
+		return errors.New("attachment file is empty")
+	}
+	if len(data) > 32<<20 {
+		return errors.New("attachment exceeds 32 MiB")
+	}
+	cfg, err := loadAgent(*agent, *baseURL)
+	if err != nil {
+		return err
+	}
+	displayTitle := strings.TrimSpace(*title)
+	if displayTitle == "" {
+		displayTitle = filepath.Base(*filePath)
+	}
+	mimeType := strings.TrimSpace(*contentType)
+	if mimeType == "" {
+		mimeType = mime.TypeByExtension(filepath.Ext(*filePath))
+	}
+	if mimeType == "" {
+		mimeType = http.DetectContentType(data)
+	}
+	apiClient := sdclient.New(cfg.BaseURL, cfg.Token)
+	artifact, event, err := apiClient.UploadAttachment(context.Background(), fs.Arg(0), displayTitle, filepath.Base(*filePath), mimeType, bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return printJSON(map[string]any{"artifact": artifact, "event": event})
+	}
+	fmt.Printf("附件已上传: %s\nArtifact ID: %s\n大小: %d bytes\n", artifact.Title, artifact.ID, len(data))
+	return nil
+}
+
+func runTranscript(args []string) error {
+	if len(args) == 0 || args[0] != "import" {
+		return errors.New("usage: shendu transcript import TASK_ID --agent codex --file PATH --source ...")
+	}
+	fs := flag.NewFlagSet("transcript import", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	agent := fs.String("agent", "codex", "agent name")
+	baseURL := fs.String("url", "", "override server URL")
+	filePath := fs.String("file", "", "JSON or JSONL transcript file")
+	format := fs.String("format", "", "json or jsonl (default: infer from extension)")
+	source := fs.String("source", "", "source agent or tool")
+	title := fs.String("title", "", "transcript title")
+	sessionID := fs.String("session-external-id", "", "external session ID")
+	asJSON := fs.Bool("json", false, "print JSON")
+	if err := parseFlags(fs, args[1:]); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("usage: shendu transcript import TASK_ID --agent codex --file PATH --source ...")
+	}
+	if strings.TrimSpace(*filePath) == "" || strings.TrimSpace(*source) == "" {
+		return errors.New("--file and --source are required")
+	}
+	data, err := os.ReadFile(*filePath)
+	if err != nil {
+		return err
+	}
+	if len(data) == 0 {
+		return errors.New("transcript file is empty")
+	}
+	if len(data) > 16<<20 {
+		return errors.New("transcript exceeds 16 MiB")
+	}
+	chosenFormat := strings.ToLower(strings.TrimSpace(*format))
+	if chosenFormat == "" {
+		switch strings.ToLower(filepath.Ext(*filePath)) {
+		case ".jsonl", ".ndjson":
+			chosenFormat = "jsonl"
+		default:
+			chosenFormat = "json"
+		}
+	}
+	cfg, err := loadAgent(*agent, *baseURL)
+	if err != nil {
+		return err
+	}
+	req := domain.ImportTranscriptRequest{
+		Format: chosenFormat, Source: *source, Title: *title,
+		SessionExternalID: *sessionID, Content: string(data),
+	}
+	apiClient := sdclient.New(cfg.BaseURL, cfg.Token)
+	result, err := apiClient.ImportTranscript(context.Background(), fs.Arg(0), req)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return printJSON(result)
+	}
+	fmt.Printf("会话转录已导入: %s\nArtifact ID: %s\n", result.Artifact.Title, result.Artifact.ID)
+	return nil
+}
+
+func runEvents(args []string) error {
+	if len(args) == 0 || args[0] != "watch" {
+		return errors.New("usage: shendu events watch --agent codex [--after CURSOR] [--json]")
+	}
+	fs := flag.NewFlagSet("events watch", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	agent := fs.String("agent", "codex", "agent name")
+	baseURL := fs.String("url", "", "override server URL")
+	after := fs.Int64("after", 0, "resume after event sequence")
+	asJSON := fs.Bool("json", false, "print one JSON event per line")
+	if err := parseFlags(fs, args[1:]); err != nil {
+		return err
+	}
+	cfg, err := loadAgent(*agent, *baseURL)
+	if err != nil {
+		return err
+	}
+	apiClient := sdclient.New(cfg.BaseURL, cfg.Token)
+	apiClient.HTTP = &http.Client{}
+	return apiClient.StreamEvents(context.Background(), *after, func(event domain.StreamEvent) error {
+		if *asJSON {
+			return printJSON(event)
+		}
+		summary := event.Event.Type
+		for _, key := range []string{"summary", "status_summary", "title", "decision", "original_name"} {
+			if value, ok := event.Event.Payload[key].(string); ok && strings.TrimSpace(value) != "" {
+				summary = value
+				break
+			}
+		}
+		fmt.Printf("[%d] %s  %s  %s\n", event.Sequence, event.Event.CreatedAt.Format(time.RFC3339), event.Event.Type, summary)
+		return nil
+	})
+}
+
 func runWorkspace(args []string) error {
 	if len(args) == 0 {
-		return errors.New("workspace requires export or import")
+		return errors.New("workspace requires export, import, backup, restore, or prune")
 	}
 	switch args[0] {
 	case "export":
@@ -556,9 +1007,115 @@ func runWorkspace(args []string) error {
 		}
 		fmt.Println("Workspace 已导入。")
 		return nil
+	case "backup":
+		fs := flag.NewFlagSet("workspace backup", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		dbPath := fs.String("db", defaultDBPath(), "SQLite database path")
+		backupDir := fs.String("backup-dir", "", "backup directory (default: <db-dir>/backups)")
+		asJSON := fs.Bool("json", false, "print backup metadata as JSON")
+		if err := parseFlags(fs, args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 {
+			return errors.New("usage: shendu workspace backup [--db PATH] [--backup-dir PATH] [--json]")
+		}
+		if strings.TrimSpace(*backupDir) == "" {
+			*backupDir = defaultBackupDir(*dbPath)
+		}
+		st, err := store.Open(*dbPath)
+		if err != nil {
+			return err
+		}
+		defer st.Close()
+		ctx := context.Background()
+		if err := st.Migrate(ctx); err != nil {
+			return err
+		}
+		if _, err := st.EnsureWorkspace(ctx, "local-owner", "我的神都"); err != nil {
+			return err
+		}
+		info, err := st.Backup(ctx, *backupDir)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return printJSON(info)
+		}
+		fmt.Printf("数据库备份完成: %s\n", info.Path)
+		fmt.Printf("校验清单: %s\n", info.ManifestPath)
+		fmt.Println("注意: 该备份不含附件和会话转录文件。")
+		return nil
+	case "restore":
+		fs := flag.NewFlagSet("workspace restore", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		dbPath := fs.String("db", defaultDBPath(), "destination SQLite database path")
+		yes := fs.Bool("yes", false, "confirm replacing the destination database")
+		if err := parseFlags(fs, args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 1 {
+			return errors.New("usage: shendu workspace restore BACKUP.db --yes [--db PATH]")
+		}
+		if !*yes {
+			return errors.New("restore replaces the destination database; pass --yes after stopping the Shendu server")
+		}
+		if samePath, err := pathsEqual(fs.Arg(0), *dbPath); err != nil {
+			return err
+		} else if samePath {
+			return errors.New("backup source and destination database must be different files")
+		}
+		if err := os.MkdirAll(filepath.Dir(*dbPath), 0o700); err != nil {
+			return fmt.Errorf("create destination directory: %w", err)
+		}
+		if err := store.RestoreDatabase(fs.Arg(0), *dbPath); err != nil {
+			return err
+		}
+		fmt.Printf("数据库已恢复: %s\n", *dbPath)
+		fmt.Println("请重新启动神都；Agent 需要重新 connect 获取令牌。")
+		fmt.Println("注意: SQLite 备份不含附件和会话转录文件，请另行备份数据目录中的 attachments/ 与 transcripts/。")
+		return nil
+	case "prune":
+		fs := flag.NewFlagSet("workspace prune", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		backupDir := fs.String("backup-dir", defaultBackupDir(defaultDBPath()), "backup directory")
+		keep := fs.Int("keep", 7, "number of newest complete backups to retain")
+		if err := parseFlags(fs, args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 {
+			return errors.New("usage: shendu workspace prune [--backup-dir PATH] [--keep 7]")
+		}
+		if err := store.PruneBackups(*backupDir, *keep); err != nil {
+			return err
+		}
+		fmt.Printf("已保留最新 %d 份完整备份: %s\n", *keep, *backupDir)
+		return nil
 	default:
 		return fmt.Errorf("unknown workspace subcommand %q", args[0])
 	}
+}
+
+func pathsEqual(left, right string) (bool, error) {
+	leftAbs, err := filepath.Abs(left)
+	if err != nil {
+		return false, err
+	}
+	rightAbs, err := filepath.Abs(right)
+	if err != nil {
+		return false, err
+	}
+	leftInfo, leftErr := os.Stat(leftAbs)
+	rightInfo, rightErr := os.Stat(rightAbs)
+	if leftErr == nil && rightErr == nil {
+		return os.SameFile(leftInfo, rightInfo), nil
+	}
+	if leftErr != nil && !errors.Is(leftErr, os.ErrNotExist) {
+		return false, leftErr
+	}
+	if rightErr != nil && !errors.Is(rightErr, os.ErrNotExist) {
+		return false, rightErr
+	}
+	return filepath.Clean(leftAbs) == filepath.Clean(rightAbs), nil
 }
 
 func ensureServer(baseURL string) error {
@@ -746,11 +1303,11 @@ func defaultDBPath() string {
 	if value := os.Getenv("SHENDU_DB"); value != "" {
 		return value
 	}
-	base, err := os.UserConfigDir()
-	if err != nil {
-		base = "."
-	}
-	return filepath.Join(base, "shendu", "shendu.db")
+	return filepath.Join(configDir(), "shendu.db")
+}
+
+func defaultBackupDir(dbPath string) string {
+	return filepath.Join(filepath.Dir(dbPath), "backups")
 }
 
 func defaultBaseURLEnv() string {
@@ -795,17 +1352,16 @@ func isLoopbackListen(addr string) bool {
 }
 
 func currentPlatform() string {
-	switch os.Getenv("OS") {
-	case "Windows_NT":
+	switch runtime.GOOS {
+	case "windows":
 		return "windows"
-	}
-	if strings.Contains(strings.ToLower(os.Getenv("OSTYPE")), "darwin") {
+	case "darwin":
 		return "macos"
-	}
-	if strings.Contains(strings.ToLower(os.Getenv("OSTYPE")), "linux") {
+	case "linux":
 		return "linux"
+	default:
+		return runtime.GOOS
 	}
-	return "unknown"
 }
 
 // parseFlags allows the natural CLI form where options can appear before or

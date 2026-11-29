@@ -18,31 +18,36 @@
 | HTTP 服务 | Go 标准库 `net/http` | 无额外 Web 框架 |
 | 数据库 | SQLite | 单文件、本地事务、WAL |
 | CLI | Go | 与服务端同二进制 |
+| MCP | Go，stdio JSON-RPC | 13 个 Agent 工具 |
+| 协议 | OpenAPI 3.1 | 运行中由 `/openapi.yaml` 提供 |
+| SDK | Go `pkg/client`、`pkg/model` | 与本地 API 同步 |
 | Web | React + TypeScript + Vite | 浏览器 UI |
 | 3D | Three.js + React Three Fiber | 低多边形城市沙盘 |
-| 资源打包 | `go:embed` | Web 构建产物嵌入二进制 |
-| 测试 | Go `testing` | Store、API、CLI 测试 |
+| 实时刷新 | SSE + 轮询兜底 | 250ms 防抖，10 秒兜底轮询 |
+| 资源打包 | `go:embed` | Web 构建产物和 OpenAPI 嵌入二进制 |
+| 测试 | Go `testing` | Store、API、CLI、MCP 测试 |
 
-Go 被选为第一版主语言的主要原因是跨平台单二进制、并发 HTTP 服务、标准库能力和低部署成本。Node/Python 仍需运行环境；Rust 更适合作为后续更高性能组件的候选，而不是当前小团队快速验证任务内核的最短路径。
+Go 被选为第一版主语言的主要原因是跨平台单二进制、并发 HTTP 服务、标准库能力和低部署成本。Node/Python 仍需运行环境；Rust 更适合作为后续更高性能组件的候选，而不是当前快速验证任务内核的最短路径。
 
-## 3. 进程与目录
-
-```text
-shendu
-├── serve      启动本地 HTTP 服务和 Web UI
-└── connect    可选自动启动 serve，然后创建 Agent Token
-```
-
-默认运行拓扑：
+## 3. 进程、接口与目录
 
 ```text
 Browser ───────────────┐
-                       v
-Agent CLI ──HTTP──> 127.0.0.1:8787
-                       |
-                       v
-                  SQLite 文件
+Agent CLI ──HTTP──┐    │
+MCP stdio ──HTTP──┼────┴──> 127.0.0.1:8787
+REST/SDK ───HTTP──┘             |
+                                v
+                         SQLite + 本机文件
 ```
+
+接口：
+
+- CLI：`shendu task ...`、`checkpoint`、`handoff`、`workspace ...`；
+- REST：`/api/v1/*`；
+- OpenAPI：`/openapi.yaml`；
+- stdio MCP：`shendu mcp --agent <name>`；
+- Go SDK：`pkg/client`；
+- Web UI：由同一 Go 服务提供。
 
 本地版硬性拒绝非 loopback 监听地址。
 
@@ -52,6 +57,9 @@ Agent CLI ──HTTP──> 127.0.0.1:8787
 <os.UserConfigDir()>/shendu/
 ├── shendu.db
 ├── shendu.log
+├── attachments/
+├── transcripts/
+├── backups/
 └── agents/
     └── codex.json
 ```
@@ -62,14 +70,24 @@ Agent CLI ──HTTP──> 127.0.0.1:8787
 
 ```text
 cmd/shendu/              程序入口
-internal/api/            HTTP 路由、认证、静态资源
-internal/cli/            CLI、自动启动、凭证管理
-internal/city/           确定性城市布局
+internal/api/            HTTP 路由、认证、SSE、静态资源
+internal/cli/            CLI、自动启动、凭证管理、备份命令
+internal/city/           确定性城市布局与依赖道路数据
 internal/domain/         领域模型和请求/响应结构
-internal/store/          SQLite schema、读写、租约、幂等、导入导出
+internal/mcp/            stdio MCP Server 和工具定义
+internal/store/          SQLite schema、读写、租约、附件、备份、导入导出
 internal/webui/          Web 构建产物嵌入
+pkg/client/              Go SDK
+pkg/model/               SDK 数据模型
 web/                     React/Vite/R3F 前端
 docs/                    产品、接入和架构文档
+openapi.yaml             OpenAPI 源文件
+```
+
+修改 OpenAPI 后必须同步内嵌副本：
+
+```bash
+cp openapi.yaml internal/api/openapi.yaml
 ```
 
 ## 5. 数据模型
@@ -87,6 +105,7 @@ docs/                    产品、接入和架构文档
 - `decisions`
 - `artifacts`
 - `handoffs`
+- `task_dependencies`
 
 所有业务实体带 `workspace_id`。当前本地版只创建一个默认 Workspace，但查询和 Token 认证仍校验 Workspace 边界。
 
@@ -97,7 +116,9 @@ docs/                    产品、接入和架构文档
 - Event 可带 `request_id`，在 Workspace 内建立唯一索引；
 - Agent Token 绑定 Workspace 和 Agent；
 - Lease 指向具体 Execution；
-- Handoff 可以关联具体 Execution，也可仅归属 Task。
+- Handoff 可以关联具体 Execution，也可仅归属 Task；
+- `task_dependencies` 禁止自依赖并记录语义依赖边；
+- 附件和转录属于本机文件，数据库保存 Artifact 元数据。
 
 ## 6. 任务生命周期
 
@@ -154,20 +175,23 @@ Idempotency-Key: <stable-key>
 
 本地读接口、工作区导入导出接口依赖本机可信环境，不提供公网级认证。因此不能把本地版改成 `0.0.0.0` 对外服务；CLI 会拒绝此类监听配置。
 
-## 10. 导入导出
+## 10. 导入、附件与备份
 
-导出格式为版本化 JSON，包含：
+Workspace JSON 导出包含：
 
 - Workspace；
 - Agent 元数据；
 - Task、Subtask、Execution；
 - 全部 Event；
-- Decision、Artifact、Handoff。
+- Decision、Artifact 元数据、Handoff；
+- TaskDependency。
 
-不包含：
+Workspace JSON 不包含：
 
 - Agent Token；
-- 活跃或历史 Lease。
+- 活跃或历史 Lease；
+- 附件二进制；
+- 转录二进制。
 
 导入会替换当前 Workspace 业务数据。导入后，Agent 必须重新执行：
 
@@ -175,7 +199,7 @@ Idempotency-Key: <stable-key>
 shendu connect --agent <name> --kind <kind>
 ```
 
-这样可以避免旧机器凭证和租约迁移到新环境。
+SQLite 备份默认每 24 小时执行，保留 7 份；支持手动备份、恢复和清理。SQLite 备份同样不包含 `attachments/` 与 `transcripts/` 文件，这两类内容必须单独备份。
 
 ## 11. 城市生成
 
@@ -192,44 +216,50 @@ shendu connect --agent <name> --kind <kind>
 - Scale 决定建筑体量与高度；
 - District、Task ID、Title 决定六类建筑原型；
 - 高优先级或 landmark 任务显示为地标；
+- TaskDependency 作为语义边返回，前端绘制道路；
 - 返回的 `buffer` 字段为宫殿净空值。
 
 ## 12. HTTP API
 
-主要路由：
+完整机器可读协议见 `openapi.yaml`；运行中通过 `/openapi.yaml` 提供。主要路由：
 
 ```text
-GET  /healthz
-GET  /api/v1/tasks
-POST /api/v1/tasks
-GET  /api/v1/tasks/{task_id}
-GET  /api/v1/tasks/{task_id}/context
-POST /api/v1/tasks/{task_id}/claim
-POST /api/v1/tasks/{task_id}/heartbeat
-POST /api/v1/tasks/{task_id}/checkpoints
-POST /api/v1/tasks/{task_id}/handoffs
-POST /api/v1/tasks/{task_id}/release
-POST /api/v1/tasks/{task_id}/complete
-GET  /api/v1/city
-GET  /api/v1/workspace
-GET  /api/v1/workspace/export
-POST /api/v1/workspace/import
-POST /api/v1/agents/connect
-GET  /api/v1/agents/me
+GET   /healthz
+GET   /openapi.yaml
+GET   /api/v1/tasks
+POST  /api/v1/tasks
+GET   /api/v1/tasks/{task_id}
+GET   /api/v1/tasks/{task_id}/context
+GET   /api/v1/tasks/{task_id}/subtasks
+POST  /api/v1/tasks/{task_id}/subtasks
+PATCH /api/v1/tasks/{task_id}/subtasks/{subtask_id}
+POST  /api/v1/tasks/{task_id}/decisions
+POST  /api/v1/tasks/{task_id}/artifacts
+POST  /api/v1/tasks/{task_id}/transcripts/import
+POST  /api/v1/tasks/{task_id}/attachments
+POST  /api/v1/tasks/{task_id}/claim
+POST  /api/v1/tasks/{task_id}/heartbeat
+POST  /api/v1/tasks/{task_id}/checkpoints
+POST  /api/v1/tasks/{task_id}/handoffs
+POST  /api/v1/tasks/{task_id}/release
+POST  /api/v1/tasks/{task_id}/complete
+GET   /api/v1/artifacts/{artifact_id}/download
+GET   /api/v1/events/stream
+GET   /api/v1/city
+GET   /api/v1/workspace
+GET   /api/v1/workspace/export
+POST  /api/v1/workspace/import
+POST  /api/v1/agents/connect
+GET   /api/v1/agents/me
 ```
 
-当前尚未提供 OpenAPI 文件。
+## 13. Web 实时刷新
 
-## 13. Web 刷新
-
-前端每 10 秒请求城市、任务和 Workspace 数据。
-
-这意味着：
-
-- 不需要长连接；
-- 对本地单用户和少量 Agent 足够；
-- 任务状态最多延迟一个轮询周期显示；
-- 当前没有 SSE/WebSocket。
+- 前端订阅 `/api/v1/events/stream`；
+- 收到事件后在 250ms 防抖窗口结束时刷新城市和任务数据；
+- SSE 断线时保留 10 秒轮询兜底；
+- 状态条会显示 `LOCAL · LIVE` 或 `LOCAL · POLL`；
+- 当前使用 SSE，没有 WebSocket。
 
 ## 14. 构建与验证
 
@@ -249,23 +279,23 @@ cd ..
 go build -trimpath -o bin/shendu ./cmd/shendu
 ```
 
-后端测试：
+验证：
 
 ```bash
 go test ./... -count=1
+go vet ./...
+git diff --check
 ```
 
 Web 构建产物是生成物，不提交到 Git。新克隆仓库必须先执行 `make build`，否则直接 `go build` 只能嵌入占位资源。
 
 ## 15. 当前未实现
 
-- MCP Server；
-- OpenAPI 文件；
-- Decision/Artifact 写接口；
-- Subtask 更新接口；
-- 附件文件上传和对象存储；
-- 自动备份和恢复；
-- SSE/WebSocket；
 - 用户账号、多租户和多设备同步；
-- VPS/公网部署；
+- PostgreSQL 云端服务；
+- VPS/公网部署和 `shendu.aibuy168.cn` 接入；
+- 自动捕获完整 Agent 会话；
+- hooks、日志导入和自动转录导入；
+- 细粒度 scopes 管理界面；
+- Token 撤销与轮换 UI；
 - 云端正版 `shendu-cloud`。
