@@ -1,0 +1,271 @@
+# 神都本地版架构
+
+## 1. 架构目标
+
+本地版优先保证：
+
+- 跨平台单二进制分发；
+- 本地数据自主；
+- 低运维成本；
+- Agent 通过稳定协议接入；
+- 任务事实与 3D 展示解耦；
+- 后续云端版可复用领域模型和 API 语义。
+
+## 2. 技术栈
+
+| 层 | 技术 | 说明 |
+|---|---|---|
+| HTTP 服务 | Go 标准库 `net/http` | 无额外 Web 框架 |
+| 数据库 | SQLite | 单文件、本地事务、WAL |
+| CLI | Go | 与服务端同二进制 |
+| Web | React + TypeScript + Vite | 浏览器 UI |
+| 3D | Three.js + React Three Fiber | 低多边形城市沙盘 |
+| 资源打包 | `go:embed` | Web 构建产物嵌入二进制 |
+| 测试 | Go `testing` | Store、API、CLI 测试 |
+
+Go 被选为第一版主语言的主要原因是跨平台单二进制、并发 HTTP 服务、标准库能力和低部署成本。Node/Python 仍需运行环境；Rust 更适合作为后续更高性能组件的候选，而不是当前小团队快速验证任务内核的最短路径。
+
+## 3. 进程与目录
+
+```text
+shendu
+├── serve      启动本地 HTTP 服务和 Web UI
+└── connect    可选自动启动 serve，然后创建 Agent Token
+```
+
+默认运行拓扑：
+
+```text
+Browser ───────────────┐
+                       v
+Agent CLI ──HTTP──> 127.0.0.1:8787
+                       |
+                       v
+                  SQLite 文件
+```
+
+本地版硬性拒绝非 loopback 监听地址。
+
+典型数据目录：
+
+```text
+<os.UserConfigDir()>/shendu/
+├── shendu.db
+├── shendu.log
+└── agents/
+    └── codex.json
+```
+
+凭证目录为 `0700`，Token 文件为 `0600`。
+
+## 4. 代码结构
+
+```text
+cmd/shendu/              程序入口
+internal/api/            HTTP 路由、认证、静态资源
+internal/cli/            CLI、自动启动、凭证管理
+internal/city/           确定性城市布局
+internal/domain/         领域模型和请求/响应结构
+internal/store/          SQLite schema、读写、租约、幂等、导入导出
+internal/webui/          Web 构建产物嵌入
+web/                     React/Vite/R3F 前端
+docs/                    产品、接入和架构文档
+```
+
+## 5. 数据模型
+
+核心表：
+
+- `workspaces`
+- `agents`
+- `agent_tokens`
+- `tasks`
+- `subtasks`
+- `executions`
+- `leases`
+- `events`
+- `decisions`
+- `artifacts`
+- `handoffs`
+
+所有业务实体带 `workspace_id`。当前本地版只创建一个默认 Workspace，但查询和 Token 认证仍校验 Workspace 边界。
+
+关键约束：
+
+- Task 的 `(workspace_id, slug)` 唯一；
+- Token 只保存 SHA-256 哈希；
+- Event 可带 `request_id`，在 Workspace 内建立唯一索引；
+- Agent Token 绑定 Workspace 和 Agent；
+- Lease 指向具体 Execution；
+- Handoff 可以关联具体 Execution，也可仅归属 Task。
+
+## 6. 任务生命周期
+
+```text
+planned
+   |
+   +--> ready
+   |      |
+   |      v
+   +--> active <--> blocked
+          |
+          +--> review
+          |      |
+          +------+--> done
+                         |
+                         v
+                      archived
+```
+
+当前实现允许任务创建为合法状态，并在 Claim 时进入 `active`。Checkpoint 更新进度和相关状态；Handoff 释放租约；Complete 将任务标记为 `done`。更严格的任意状态迁移 API 仍在后续范围。
+
+## 7. 租约与写并发
+
+Claim 默认创建 30 分钟租约和对应 Execution。
+
+规则：
+
+- 同一 Task 同时只能有一个有效租约；
+- 只有持有有效租约的 Agent 可以写 Checkpoint/Handoff/Release/Complete；
+- Heartbeat 延长当前 Agent 的租约；
+- 租约过期后，其他 Agent 可以 Claim 并接管；
+- Handoff 默认释放租约，使下一位 Agent 可以立即领取；
+- 相同 Agent 与相同幂等键重放 Claim 返回原结果。
+
+## 8. 幂等
+
+写接口支持：
+
+```http
+Idempotency-Key: <stable-key>
+```
+
+相同 Workspace 和相同 key 的重放请求返回第一次写入产生的结果或事件，不重复追加业务记录。客户端在重试时不应生成新的 key。
+
+## 9. 认证与安全边界
+
+- 服务只监听 loopback；
+- Agent 写操作需要 Bearer Token；
+- `agents/connect` 只接受 loopback 来源；
+- Token 明文只在 connect 响应中出现一次；
+- 数据库只保存 Token 哈希；
+- Token 文件权限为 `0600`；
+- 导出包不包含 Token 和 Lease。
+
+本地读接口、工作区导入导出接口依赖本机可信环境，不提供公网级认证。因此不能把本地版改成 `0.0.0.0` 对外服务；CLI 会拒绝此类监听配置。
+
+## 10. 导入导出
+
+导出格式为版本化 JSON，包含：
+
+- Workspace；
+- Agent 元数据；
+- Task、Subtask、Execution；
+- 全部 Event；
+- Decision、Artifact、Handoff。
+
+不包含：
+
+- Agent Token；
+- 活跃或历史 Lease。
+
+导入会替换当前 Workspace 业务数据。导入后，Agent 必须重新执行：
+
+```bash
+shendu connect --agent <name> --kind <kind>
+```
+
+这样可以避免旧机器凭证和租约迁移到新环境。
+
+## 11. 城市生成
+
+`internal/city` 只消费语义数据，不读取前端坐标。
+
+当前规则：
+
+- 中央宫殿固定为 `34 × 28 × 20` 世界单位；
+- 最小净空 `40` 世界单位；
+- Task 按 `created_at`、再按 ID 稳定排序；
+- 先放置旧任务，后放置新任务；
+- 新任务通过哈希候选地块和碰撞探测寻找位置；
+- 已放置建筑不会因新任务加入而移动；
+- Scale 决定建筑体量与高度；
+- District、Task ID、Title 决定六类建筑原型；
+- 高优先级或 landmark 任务显示为地标；
+- 返回的 `buffer` 字段为宫殿净空值。
+
+## 12. HTTP API
+
+主要路由：
+
+```text
+GET  /healthz
+GET  /api/v1/tasks
+POST /api/v1/tasks
+GET  /api/v1/tasks/{task_id}
+GET  /api/v1/tasks/{task_id}/context
+POST /api/v1/tasks/{task_id}/claim
+POST /api/v1/tasks/{task_id}/heartbeat
+POST /api/v1/tasks/{task_id}/checkpoints
+POST /api/v1/tasks/{task_id}/handoffs
+POST /api/v1/tasks/{task_id}/release
+POST /api/v1/tasks/{task_id}/complete
+GET  /api/v1/city
+GET  /api/v1/workspace
+GET  /api/v1/workspace/export
+POST /api/v1/workspace/import
+POST /api/v1/agents/connect
+GET  /api/v1/agents/me
+```
+
+当前尚未提供 OpenAPI 文件。
+
+## 13. Web 刷新
+
+前端每 10 秒请求城市、任务和 Workspace 数据。
+
+这意味着：
+
+- 不需要长连接；
+- 对本地单用户和少量 Agent 足够；
+- 任务状态最多延迟一个轮询周期显示；
+- 当前没有 SSE/WebSocket。
+
+## 14. 构建与验证
+
+推荐构建：
+
+```bash
+make build
+```
+
+等价的完整步骤：
+
+```bash
+cd web
+pnpm install --frozen-lockfile=false
+pnpm build
+cd ..
+go build -trimpath -o bin/shendu ./cmd/shendu
+```
+
+后端测试：
+
+```bash
+go test ./... -count=1
+```
+
+Web 构建产物是生成物，不提交到 Git。新克隆仓库必须先执行 `make build`，否则直接 `go build` 只能嵌入占位资源。
+
+## 15. 当前未实现
+
+- MCP Server；
+- OpenAPI 文件；
+- Decision/Artifact 写接口；
+- Subtask 更新接口；
+- 附件文件上传和对象存储；
+- 自动备份和恢复；
+- SSE/WebSocket；
+- 用户账号、多租户和多设备同步；
+- VPS/公网部署；
+- 云端正版 `shendu-cloud`。
