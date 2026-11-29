@@ -22,7 +22,7 @@
 | 协议 | OpenAPI 3.1 | 运行中由 `/openapi.yaml` 提供 |
 | SDK | Go `pkg/client`、`pkg/model` | 与本地 API 同步 |
 | Web | React + TypeScript + Vite | 浏览器 UI |
-| 3D | Three.js + React Three Fiber | 低多边形城市沙盘 |
+| 城市渲染 | React + TypeScript + 程序化 SVG | 等距低多边形沙盘；无 WebGL |
 | 实时刷新 | SSE + 轮询兜底 | 250ms 防抖，10 秒兜底轮询 |
 | 资源打包 | `go:embed` | Web 构建产物和 OpenAPI 嵌入二进制 |
 | 测试 | Go `testing` | Store、API、CLI、MCP 测试 |
@@ -79,7 +79,7 @@ internal/store/          SQLite schema、读写、租约、附件、备份、导
 internal/webui/          Web 构建产物嵌入
 pkg/client/              Go SDK
 pkg/model/               SDK 数据模型
-web/                     React/Vite/R3F 前端
+web/                     React/Vite + 程序化 SVG 等距渲染前端
 docs/                    产品、接入和架构文档
 openapi.yaml             OpenAPI 源文件
 ```
@@ -207,17 +207,19 @@ SQLite 备份默认每 24 小时执行，保留 7 份；支持手动备份、恢
 
 当前规则：
 
-- 中央宫殿固定为 `34 × 28 × 20` 世界单位；
-- 最小净空 `40` 世界单位；
+- 中央宫殿固定为 `23 × 20 × 17` 世界单位；
+- 每栋楼与宫殿边缘的净空至少为 `max(16, 2 × max(building.width, building.depth))` 世界单位；
 - Task 按 `created_at`、再按 ID 稳定排序；
 - 先放置旧任务，后放置新任务；
 - 新任务通过哈希候选地块和碰撞探测寻找位置；
 - 已放置建筑不会因新任务加入而移动；
+- 首环半径为 `44`，环间距为 `22`，常规使用 8 个环带后继续向外扩展；
 - Scale 决定建筑体量与高度；
 - District、Task ID、Title 决定六类建筑原型；
 - 高优先级或 landmark 任务显示为地标；
 - TaskDependency 作为语义边返回，前端绘制道路；
-- 返回的 `buffer` 字段为宫殿净空值。
+- 返回的 `buffer` 字段为宫殿净空提示值 `40`；
+- Web 端将同一份城市语义数据投影为程序化 SVG 等距场景，不另建一套手工坐标或模型数据。
 
 ## 12. HTTP API
 

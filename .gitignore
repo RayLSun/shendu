@@ -19,6 +19,9 @@ internal/webui/dist/*
 *.db-wal
 *.log
 
+# Local visual verification output
+/output/
+
 # OS / editors
 .DS_Store
 .idea/

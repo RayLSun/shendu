@@ -10,14 +10,15 @@ import (
 )
 
 const (
-	palaceWidth  = 34.0
-	palaceDepth  = 28.0
-	palaceHeight = 20.0
+	palaceWidth  = 23.0
+	palaceDepth  = 20.0
+	palaceHeight = 17.0
 
-	minPalaceGap = 40.0
-	roadGap      = 4.0
-	firstRing    = 96.0
-	ringGap      = 44.0
+	minPalaceGap = 16.0
+	palaceBuffer = 40.0
+	roadGap      = 3.0
+	firstRing    = 44.0
+	ringGap      = 22.0
 	maxRing      = 8
 )
 
@@ -95,19 +96,19 @@ func BuildWithDependencies(tasks []domain.Task, floorCounts map[string]int, depe
 			Dependencies: dependencies,
 		})
 	}
-	return domain.City{Palace: palace, Buildings: placed, Buffer: minPalaceGap}
+	return domain.City{Palace: palace, Buildings: placed, Buffer: palaceBuffer}
 }
 
 func footprintFor(task domain.Task) footprint {
 	switch task.Scale {
 	case "landmark":
-		return footprint{width: 20, depth: 18, height: 34}
+		return footprint{width: 7.8, depth: 6.6, height: 12.8}
 	case "large":
-		return footprint{width: 16, depth: 14, height: 23}
+		return footprint{width: 8.8, depth: 6.2, height: 10.8}
 	case "small":
-		return footprint{width: 9, depth: 9, height: 10}
+		return footprint{width: 6.2, depth: 5.8, height: 6.4}
 	default:
-		return footprint{width: 12, depth: 11, height: 16}
+		return footprint{width: 7.6, depth: 7.0, height: 10.0}
 	}
 }
 
