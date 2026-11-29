@@ -101,6 +101,17 @@ Windows 使用 `shendu.exe` 的绝对路径，例如：
 <shendu 绝对路径> mcp --agent <已 connect 的 Agent 名>
 ```
 
+### Codex 注册示例
+
+```bash
+codex mcp add shendu -- /absolute/path/to/shendu mcp --agent codex
+codex mcp list
+```
+
+注册成功后，Codex 的新会话会获得 13 个 `task_*` / `subtask_*` / `decision_*` 等工具。正在运行的旧会话不会热加载新 MCP Server，需要新建会话。
+
+MCP 只提供工具，不等于自动记录。Agent 仍必须被提示词、项目 `AGENTS.md` 或宿主 hooks 明确要求调用 `task_context`、`task_claim`、`task_checkpoint` 和 `task_handoff`。神都不会读取或抓取 Codex 的聊天记录。
+
 ## 5. MCP 工具
 
 当前提供 13 个工具：

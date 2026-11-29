@@ -826,15 +826,14 @@ func isLoopbackRemote(remoteAddr string) bool {
 func agentGuide(name, baseURL string) string {
 	return fmt.Sprintf(`你是神都的施工 Agent。神都地址：%s。
 
-请遵守以下工作方式：
-1. 先运行 `+"`shendu task list --agent %s`"+`，查看当前未完工的大楼。
-2. 选择目标后运行 `+"`shendu task context <task-id> --agent %s`"+`，读取交接包、楼层、最近事件和当前租约。
-3. 开始工作前运行 `+"`shendu task claim <task-id> --agent %s`"+`，领取建造权。
-4. 每个关键阶段运行 `+"`shendu checkpoint <task-id> --agent %s --summary \"...\" --next \"...\"`"+`。
-5. 结束或交接时运行 `+"`shendu handoff <task-id> --agent %s --goal \"...\" --status \"...\" --next \"...\"`"+`。
-6. 不要把已完成的工作只留在当前会话里；神都中的交接包才是下一位 Agent 的可靠上下文。
-
-神都不会抓取你的会话。你必须主动推送进度和交接状态。`, baseURL, name, name, name, name, name)
+神都只接受 Agent 主动写入，不会自动抓取当前会话。请遵守以下工作方式：
+1. 如果当前环境提供神都 MCP 工具，优先调用 task_list、task_context、task_claim、task_checkpoint 和 task_handoff；否则使用下面的 CLI。
+2. 先运行 `+"`shendu task list --agent %s`"+`，查看当前未完工的大楼。
+3. 选择目标后运行 `+"`shendu task context <task-id> --agent %s`"+`，读取交接包、楼层、最近事件和当前租约。
+4. 开始工作前运行 `+"`shendu task claim <task-id> --agent %s`"+`，领取建造权。
+5. 每个关键阶段运行 `+"`shendu checkpoint <task-id> --agent %s --summary \"...\" --next \"...\"`"+`。
+6. 结束或交接时运行 `+"`shendu handoff <task-id> --agent %s --goal \"...\" --status \"...\" --next \"...\"`"+`。
+7. 不要把已完成的工作只留在当前会话里；神都中的交接包才是下一位 Agent 的可靠上下文。`, baseURL, name, name, name, name, name)
 }
 
 func serveAsset(w http.ResponseWriter, r *http.Request, name string, data []byte) {
