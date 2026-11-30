@@ -139,11 +139,11 @@ shendu attach --auto
 
 | 级别 | 接入方式 | 当前实现与边界 |
 |---|---|---|
-| A | 原生生命周期 hooks | Hermes Adapter；覆盖 `session.started`、`turn.started`、`turn.completed`，不安装时机不可靠的结束 hook |
+| A | 原生生命周期 hooks | Hermes Adapter；Codex hooks Adapter（当前实测 `0.171.0-alpha.13`）。Hermes 覆盖 `session.started`、`turn.started`、`turn.completed`；Codex 覆盖全部 4 个生命周期事件 |
 | B | 进程包装器 | `shendu run`；覆盖被包装进程的启动、工作轮次和结束 |
-| C | MCP/CLI/REST 主动上报 | Codex 及其他具备真实主动调用能力的宿主；是否记录取决于 Agent 实际调用工具 |
+| C | MCP/CLI/REST 主动上报 | 其他具备真实主动调用能力的宿主，以及旧 Codex 运行时；是否记录取决于 Agent 实际调用工具 |
 
-能力判断必须基于证据，品牌名称只用于选择 Adapter。例如 Hermes 需要有可执行文件或运行环境证据，Codex 必须通过真实的 `codex mcp` 管理命令确认 MCP 注册能力。未知 MCP 宿主只输出配置指引，不自动修改未知格式的配置。
+能力判断必须基于证据，品牌名称只用于选择 Adapter。例如 Hermes 需要有可执行文件或运行环境证据；Codex 的 A 级能力由版本门槛和 `features list` hooks 能力声明确认。安装后还必须通过官方 app-server `hooks/list` 确认 trusted，并用全新会话完成运行时验收；trusted 是运行前置条件，不是分级门槛。`codex-cli 0.139.0` 曾报告 hooks stable，但普通会话未实际执行用户生命周期 hooks，因此仍降级为 C。未知 MCP 宿主只输出配置指引，不自动修改未知格式的配置。
 
 安全顺序固定为：解析项目锚点、检查服务、建立凭证、验证标准事件写入、最后安装 Adapter。服务、凭证或写路径失败时不能留下指向不可用服务的 Agent 配置。`--dry-run` 零配置写入、零凭证申请、零真实业务事件。
 
@@ -153,9 +153,10 @@ shendu attach --auto
 - 第一次实质 `turn.started` 才创建或复用 Task，并创建 Execution 房间；
 - 同一项目的新 session 复用 Task、新建 Execution；恢复旧 session 复用原 Execution；
 - `session.ended` 只关闭已有房间；
-- 完整会话正文不自动捕获，日志和转录仍通过显式导入补充。
+- 完整会话正文不自动捕获，日志和转录仍通过显式导入补充；
+- hooks 只记录生命周期和有限摘要，不自动 claim 任务、生成语义 checkpoint 或交接包。
 
-MCP 注册成功只表示宿主可以发现神都工具，不等于 Agent 会自动调用，也不等于神都已经捕获完整会话。
+对 Codex 而言，配置存在（已安装）、官方清单 trusted（已信任）和全新会话产生事件（已运行时验证）是三个不同阶段。MCP 注册成功只表示宿主可以发现神都工具，不等于 Agent 会自动调用，也不等于神都已经捕获完整会话。
 
 ## 7. 任务生命周期
 

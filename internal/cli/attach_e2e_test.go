@@ -63,6 +63,7 @@ func setupAttachTestEnvironment(t *testing.T) attachTestEnvironment {
 	} {
 		t.Setenv(key, "")
 	}
+	t.Setenv("CODEX_HOME", filepath.Join(root, "codex-home"))
 	t.Setenv("PATH", environment.binDir+string(os.PathListSeparator)+"/usr/bin"+string(os.PathListSeparator)+"/bin")
 	return environment
 }
@@ -139,11 +140,11 @@ exit 2
 `)
 }
 
-func fakeCodexExecutable(t *testing.T, environment attachTestEnvironment, mcpSupported bool) string {
+func fakeCodexExecutable(t *testing.T, environment attachTestEnvironment, hooksSupported bool) string {
 	t.Helper()
 	controlDir := filepath.Dir(environment.configDir)
 	support := "0"
-	if mcpSupported {
+	if hooksSupported {
 		support = "1"
 	}
 	script := fmt.Sprintf(`#!/bin/sh
@@ -153,29 +154,13 @@ if [ "$1" = "--version" ]; then
   echo "codex-fake 1.0"
   exit 0
 fi
-if [ "$1" = "mcp" ] && [ "$2" = "--help" ]; then
+if [ "$1" = "features" ] && [ "$2" = "list" ]; then
   if [ "%s" = "1" ]; then
-    printf 'MCP commands\n  add Add a server\n  remove Remove a server\n  list List servers\n  get Get a server\n'
+    printf 'hooks                                stable             true\n'
     exit 0
   fi
-  echo "MCP management is unavailable"
+  printf 'hooks                                under development  false\n'
   exit 1
-fi
-if [ "$1" = "mcp" ] && [ "$2" = "get" ] && [ "$3" = "shendu" ]; then
-  if [ -f "$CONTROL/codex-registered.json" ]; then
-    cat "$CONTROL/codex-registered.json"
-    exit 0
-  fi
-  echo "No MCP server named shendu" >&2
-  exit 1
-fi
-if [ "$1" = "mcp" ] && [ "$2" = "add" ] && [ "$3" = "shendu" ]; then
-  printf '{"name":"shendu","transport":{"type":"stdio","command":"%%s","args":["mcp","--agent","codex"]}}\n' "$5" > "$CONTROL/codex-registered.json"
-  exit 0
-fi
-if [ "$1" = "mcp" ] && [ "$2" = "remove" ] && [ "$3" = "shendu" ]; then
-  rm -f "$CONTROL/codex-registered.json"
-  exit 0
 fi
 exit 2
 `, controlDir, "%s", support)
@@ -360,7 +345,7 @@ hooks:
 	if err != nil || len(backups) != 1 {
 		t.Fatalf("backup files after replay = %v, err=%v, want one", backups, err)
 	}
-	assertAttachTestCounts(t, st, 1, 1, 1, 0, 0)
+	assertAttachTestCounts(t, st, 1, 1, 2, 0, 0)
 }
 
 func TestAttachUnknownMCPAgentRemainsManualAndDoesNotCreateBuilding(t *testing.T) {
@@ -385,23 +370,23 @@ func TestAttachUnknownMCPAgentRemainsManualAndDoesNotCreateBuilding(t *testing.T
 	if !found || !evidence.Available {
 		t.Fatalf("positive MCP evidence missing: %+v", report.Detection.Evidence)
 	}
-	assertAttachTestCounts(t, st, 1, 1, 1, 0, 0)
+	assertAttachTestCounts(t, st, 1, 1, 2, 0, 0)
 }
 
-func TestAttachCodexRequiresMCPManagementEvidence(t *testing.T) {
+func TestAttachCodexRequiresStableHooksEvidence(t *testing.T) {
 	tests := []struct {
-		name          string
-		mcpSupported  bool
-		wantAuto      bool
-		wantInstalled bool
+		name           string
+		hooksSupported bool
+		wantAuto       bool
+		wantInstalled  bool
 	}{
-		{name: "no MCP management command", mcpSupported: false, wantAuto: false, wantInstalled: false},
-		{name: "verified MCP management command", mcpSupported: true, wantAuto: true, wantInstalled: true},
+		{name: "hooks not stable", hooksSupported: false, wantAuto: false, wantInstalled: false},
+		{name: "hooks stable", hooksSupported: true, wantAuto: true, wantInstalled: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			environment := setupAttachTestEnvironment(t)
-			fakeCodexExecutable(t, environment, test.mcpSupported)
+			fakeCodexExecutable(t, environment, test.hooksSupported)
 			st, baseURL := newAttachTestServer(t, nil)
 
 			report, output, err := runAttachJSON(t,
@@ -414,20 +399,27 @@ func TestAttachCodexRequiresMCPManagementEvidence(t *testing.T) {
 			if report.Detection.AutoInstall != test.wantAuto {
 				t.Fatalf("auto install = %v, want %v; detection=%+v", report.Detection.AutoInstall, test.wantAuto, report.Detection)
 			}
-			registration := filepath.Join(filepath.Dir(environment.configDir), "codex-registered.json")
-			_, statErr := os.Stat(registration)
+			hooksPath := adapter.CodexHooksPath()
+			_, statErr := os.Stat(hooksPath)
 			installed := statErr == nil
 			if installed != test.wantInstalled {
-				t.Fatalf("Codex registration installed=%v, want %v (stat err=%v)", installed, test.wantInstalled, statErr)
+				t.Fatalf("Codex hooks installed=%v, want %v (stat err=%v)", installed, test.wantInstalled, statErr)
 			}
-			if test.mcpSupported {
+			if test.hooksSupported {
 				if report.Install == nil || !report.Install.Changed {
-					t.Fatalf("verified Codex MCP capability was not installed: %+v", report.Install)
+					t.Fatalf("verified Codex hooks capability was not installed: %+v", report.Install)
+				}
+				installedHooks, readErr := os.ReadFile(hooksPath)
+				if readErr != nil {
+					t.Fatalf("read installed Codex hooks: %v", readErr)
+				}
+				if !strings.Contains(string(installedHooks), "--managed-by shendu") {
+					t.Fatalf("installed Codex hooks missing managed marker:\n%s", installedHooks)
 				}
 			} else if report.Install != nil {
-				t.Fatalf("Codex was modified without MCP evidence: %+v", report.Install)
+				t.Fatalf("Codex was modified without stable hooks evidence: %+v", report.Install)
 			}
-			assertAttachTestCounts(t, st, 1, 1, 1, 0, 0)
+			assertAttachTestCounts(t, st, 1, 1, 2, 0, 0)
 		})
 	}
 }

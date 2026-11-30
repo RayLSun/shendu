@@ -102,11 +102,18 @@ func TestDetectWithSignalsRequiresCapabilityEvidence(t *testing.T) {
 			wantCapability: "mcp_cli", wantCapabilityVal: false,
 		},
 		{
-			name:  "codex MCP CLI enables auto install",
+			name:  "codex MCP CLI alone remains manual",
 			agent: "codex", kind: "codex",
 			signals:   capabilitySignals{BinaryPath: "/opt/codex", BinarySource: "PATH", Version: "codex 1.0", MCPCLI: true, MCPCLIDetail: "codex mcp --help"},
-			wantLevel: LevelC, wantAdapter: "codex-mcp", wantAutoInstall: true,
+			wantLevel: LevelC, wantAdapter: "codex-mcp", wantAutoInstall: false,
 			wantCapability: "mcp_cli", wantCapabilityVal: true,
+		},
+		{
+			name:  "codex stable hooks enable auto install",
+			agent: "codex", kind: "codex",
+			signals:   capabilitySignals{BinaryPath: "/opt/codex", BinarySource: "PATH", Version: "codex 1.0", CodexHooks: true, CodexHooksDetail: "codex features list: hooks stable=true"},
+			wantLevel: LevelA, wantAdapter: "codex-hooks", wantAutoInstall: true,
+			wantCapability: "hooks", wantCapabilityVal: true,
 		},
 		{
 			name:  "generic without MCP CLI stays B",
@@ -149,6 +156,35 @@ func TestDetectWithSignalsRequiresCapabilityEvidence(t *testing.T) {
 				t.Fatalf("evidence for %s not found: %+v", test.wantCapability, got.Evidence)
 			}
 		})
+	}
+}
+
+func TestCodexHookRuntimeVerified(t *testing.T) {
+	tests := []struct {
+		version string
+		want    bool
+	}{
+		{version: "codex-cli 0.139.0", want: false},
+		{version: "codex-cli 0.170.0", want: false},
+		{version: "codex-cli 0.171.0-alpha.12", want: false},
+		{version: "codex-cli 0.171.0-alpha.13", want: true},
+		{version: "codex-cli 0.172.0", want: true},
+	}
+	for _, test := range tests {
+		if got := codexHookRuntimeVerified(test.version); got != test.want {
+			t.Errorf("codexHookRuntimeVerified(%q) = %v, want %v", test.version, got, test.want)
+		}
+	}
+}
+
+func TestCodexStableDeclarationBelowTestedRuntimeStaysC(t *testing.T) {
+	detection := detectWithSignals("codex", "codex", capabilitySignals{
+		BinaryPath: "/opt/codex",
+		Version:    "codex-cli 0.139.0",
+		CodexHooks: false,
+	})
+	if detection.Level != LevelC || detection.Adapter != "codex-mcp" || detection.AutoInstall {
+		t.Fatalf("detection = %+v, want non-installing C-level Codex fallback", detection)
 	}
 }
 

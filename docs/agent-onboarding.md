@@ -33,7 +33,7 @@ CLI / MCP / REST / hook / process wrapper
 - **Execution = 房间/施工记录**：一次 Agent 执行或会话；
 - **Event = 施工日志**：追加写入的状态和关键动作。
 
-MCP、CLI 和 REST 是主动写入接口，不会读取或抓取 Agent 的聊天记录。完整会话正文只有用户显式导入转录时才会保存。
+生命周期 hooks 可以自动记录有限的生命周期事件和摘要；MCP、CLI 和 REST 是主动写入接口。它们都不会读取或抓取完整聊天记录，完整会话正文只有用户显式导入转录时才会保存。
 
 ## 2. 前置条件
 
@@ -97,9 +97,9 @@ make build
 
 | 级别 | 能力 | 记录方式 | 当前状态 |
 |---|---|---|---|
-| A | 原生生命周期 hooks | Adapter 解析 hooks 并转换为标准事件 | Hermes 已验证 |
+| A | 原生生命周期 hooks | Adapter 解析 hooks 并转换为标准事件 | Hermes 已验证；Codex 当前实测运行时 `0.171.0-alpha.13` |
 | B | 进程包装器 | `shendu run --agent NAME --name DISPLAY -- <command>` | Generic、DeepSeek、WorkBuddy 默认路径 |
-| C | MCP、CLI、REST 主动上报 | Agent 主动调用 `agent_event` 或任务工具 | Codex 当前严格为 C |
+| C | MCP、CLI、REST 主动上报 | Agent 主动调用 `agent_event` 或任务工具 | 旧 Codex 运行时及其他主动接口宿主 |
 
 选择原则：
 
@@ -111,7 +111,8 @@ make build
 品牌名称只用于选择 Adapter，不能证明能力可用。例如：
 
 - 找到 `hermes` 可执行文件或 Hermes 运行环境，才可能判断 A；
-- Codex 必须通过 `codex mcp --help` 等真实命令探测确认 MCP 管理能力，才会自动注册；
+- Codex 的 A 级能力由版本门槛与 `features list` hooks 能力声明确认；安装后还必须通过官方 app-server `hooks/list` 的 trusted 检查，并在全新会话中完成运行时验收；trusted 是运行前置条件；
+- 旧 Codex 即使有 MCP 管理命令，也不会被误判为自动 hooks；
 - 未知宿主即使看起来支持 MCP，也只输出配置指引，不会擅自修改未知配置；
 - Generic/DeepSeek/WorkBuddy 默认保持 B，只有真实可验证的 MCP 信号才允许升为 C。
 
@@ -140,17 +141,37 @@ hermes --accept-hooks chat
 
 或设置 `HERMES_ACCEPT_HOOKS=1`。具体以当前 Hermes 版本的提示为准。
 
-### Codex MCP
+### Codex 生命周期 hooks
 
-当探测到真实的 MCP 管理命令时，`attach --auto` 会执行等价于以下命令的注册：
+Codex 的 A 级能力判定需要两类能力证据：
 
-```bash
-codex mcp add shendu -- /absolute/path/to/shendu mcp --agent codex
+1. 当前运行版本属于运行时验证范围；
+2. `codex features list` 显示 hooks 可用。
+
+判定后，安装的 hooks 还必须通过 Codex 官方 app-server 的 `hooks/list` 确认为 trusted，并在全新会话中实际产生生命周期事件。trusted 是运行前置条件，不是 A 级分类门槛。
+
+当前已验证运行时为 `codex-cli 0.171.0-alpha.13`；精确兼容门槛以 `internal/adapter/capability.go` 为准。`codex-cli 0.139.0` 虽然曾报告 hooks stable，但普通会话没有实际执行用户生命周期 hooks，因此不能据此宣称 A 级。
+
+神都安装的生命周期映射：
+
+```text
+SessionStart      -> session.started
+UserPromptSubmit  -> turn.started
+Stop              -> turn.completed
+SessionEnd        -> session.ended
 ```
 
-注册后必须新建 Codex 会话，旧会话不会热加载 MCP Server。
+安装会安全合并 `~/.codex/hooks.json`，只更新带 `--managed-by shendu` 的 handlers，并保留未知字段和其他 hooks。安装不等于运行：
 
-**重要：MCP 注册成功不等于自动同步。** Codex 仍必须实际调用 `agent_event`、`task_checkpoint`、`task_handoff` 等工具；神都不会读取或抓取 Codex 的聊天记录。
+- **已安装**：配置文件存在；
+- **已信任**：Codex 的官方 hook 清单显示 trusted；
+- **已运行时验证**：在全新 Codex 会话中实际产生生命周期事件。
+
+当前已打开的会话不会热加载新 hooks。配置或更新后必须新建 Codex 会话，并在 Codex 内审查批准。不要手工伪造 hook hash；Codex 才是信任状态的权威来源。
+
+运行时，`SessionStart` 只建立 AgentSession，第一条用户 Prompt 才创建或复用 Task 并创建 Execution。hooks 只记录生命周期和有限摘要，不会自动生成语义检查点、决策或交接包。
+
+如果还需要 Agent 主动调用 `task_context`、`task_checkpoint`、`task_handoff` 等工具，可以额外配置 stdio MCP；MCP 是可选主动语义接口，不是 A 级 hooks 的替代品。
 
 ### B 级进程包装器
 
@@ -200,11 +221,11 @@ codex mcp add shendu -- /absolute/path/to/shendu mcp --agent codex
 不要伪造未完成的工作，也不要把 Token、密钥或完整私有思维链写入神都。
 ```
 
-`attach --auto` 会自动判断当前宿主的最高可靠接入级别，不需要用户手工安装不同 Agent 的插件。
+`attach --auto` 会自动判断当前宿主的最高可靠接入级别，不需要用户手工安装不同 Agent 的插件。Codex hooks Adapter（当前实测 `0.171.0-alpha.13`）安装 hooks 后，需要新建会话并完成宿主内的信任审批。
 
-## 6. stdio MCP 配置
+## 6. 可选 stdio MCP 配置
 
-`attach --auto` 会自动处理它能够安全识别的宿主。对于未知的 MCP 客户端，使用标准配置：
+stdio MCP 用于主动任务工具和语义上报，不是 Codex A 级 hooks 的默认安装项。对于需要 MCP 的客户端，使用标准配置：
 
 ```json
 {
@@ -512,6 +533,7 @@ SQLite 备份同样不包含 `attachments/` 和 `transcripts/`；必须另行备
 - 不提供用户账号、多用户和多设备同步；
 - 不自动捕获完整 Agent 会话；
 - Hermes hooks 有实现的 Adapter，但日志导入和自动转录导入仍未实现；
+- Codex hooks（当前实测 `0.171.0-alpha.13`）只记录生命周期和有限摘要，不会自动 claim、生成语义 checkpoint 或交接包；
 - Codex MCP 只提供主动工具，不能替代 Agent 对工具的实际调用；
 - 本地 Owner 读接口和导入接口依赖“本机可信”安全模型；
 - Token 撤销与轮换 UI、细粒度 scopes 尚未实现。

@@ -113,6 +113,7 @@ func printHelp() {
   shendu doctor [--agent NAME] [--kind KIND] [--json]
   shendu run --agent NAME --name DISPLAY -- <command...>
   shendu hook hermes --agent hermes --event EVENT < payload.json
+  shendu hook codex --agent codex --event EVENT < payload.json
   shendu project link [--task-id ID] [--json]
   shendu project links [--json]
   shendu event send --agent NAME --file - [--json]

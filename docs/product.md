@@ -32,7 +32,7 @@
 - SQLite 本地存储；
 - Go 单二进制服务，内嵌 React Web UI；
 - 只监听 `127.0.0.1` 或其他 loopback 地址；
-- 同机 Agent 通过 CLI、本地 REST 或 stdio MCP 接入；
+- 同机 Agent 通过生命周期 hooks、CLI、本地 REST 或 stdio MCP 接入；
 - 提供 OpenAPI 和 Go SDK；
 - 不提供 VPS、公网域名、反向代理或远程自托管能力；
 - 不执行 Agent、不管理模型 API Key、不调度任务；
@@ -82,7 +82,8 @@
 
 ## 6. 可靠性原则
 
-- **主动写入**：Agent 负责在关键节点写入事实，神都不自动读取聊天窗口；
+- **主动写入关键事实**：Agent 负责在关键节点写 checkpoint、decision 和 handoff，神都不读取聊天窗口；
+- **有限自动记录**：已验证的生命周期 hooks 可以自动记录 session/turn 事件和有限摘要，但不能替代 Agent 主动提交语义状态；
 - **统一入口**：用户只执行 `shendu attach --auto`，接入级别由可验证的 hooks、MCP、Shell 和进程包装能力决定，不由品牌名推断；
 - **诚实降级**：MCP 工具存在不等于 Agent 会自动调用，MCP 注册成功也不等于神都自动监听或捕获完整会话；
 - **追加历史**：关键写操作产生 Event，不静默覆盖历史；
@@ -109,7 +110,7 @@
 - 默认 Workspace 与 `神都 v1.0` 种子任务；
 - 统一 Agent 接入 `attach --auto`、能力诊断 `doctor` 和 B 级进程包装器 `shendu run`；
 - 标准 Agent Event、幂等事件写入、ProjectLink 和 AgentSession；
-- Hermes A 级生命周期 hooks Adapter；Codex C 级 stdio MCP 自动注册；Generic/DeepSeek/WorkBuddy 默认 B 级包装路径；
+- Hermes A 级生命周期 hooks Adapter；Codex A 级生命周期 hooks Adapter（当前实测 `0.171.0-alpha.13`；精确兼容门槛以代码为准）；未通过已验证运行时门槛的旧 Codex 降级为 C；Generic/DeepSeek/WorkBuddy 默认 B 级包装路径；
 - Task 创建和查询；
 - Agent connect 与 Token 哈希存储；
 - Claim、Heartbeat、Checkpoint、Handoff、Release、Complete；

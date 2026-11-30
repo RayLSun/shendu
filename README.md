@@ -18,7 +18,8 @@
 - 统一入口 `shendu attach --auto`，按可验证能力自动选择 A/B/C 接入级别；
 - 标准 Agent Event 合同、幂等事件写入、ProjectLink 和 AgentSession；
 - Hermes A 级生命周期 hooks Adapter；
-- Codex C 级 stdio MCP 自动注册；
+- Codex A 级生命周期 hooks Adapter（当前实测运行时为 `codex-cli 0.171.0-alpha.13`；精确兼容门槛以代码为准）；
+- 未通过已验证运行时门槛的旧 Codex 诚实降级为 C 级主动上报；
 - Generic/DeepSeek/WorkBuddy 的 B 级 `shendu run` 包装路径；
 - 14 个 MCP 工具；
 - Task、Subtask、Execution、Event、Decision、Artifact、Attachment、Handoff 和 ProjectLink；
@@ -65,6 +66,8 @@ make build
 6. 安装安全的 Adapter，或输出明确的降级路径；
 7. 写入一个 `session.started` 测试事件，验证认证和事件写路径，但不会创建建筑或房间。
 
+Codex A 级运行时（当前实测为 `codex-cli 0.171.0-alpha.13`）会安装 4 个生命周期 hooks。安装后必须新建 Codex 会话，并在宿主内审查批准这些 hooks；当前已打开的会话不会热加载新配置。"已安装"、"已信任"和"已在全新会话中实际运行"是三个不同阶段，不能用配置文件存在代替运行时验收。
+
 完整机器可读报告：
 
 ```bash
@@ -93,16 +96,17 @@ SHENDU_URL=http://127.0.0.1:8799 ./bin/shendu attach --auto
 
 | 级别 | 能力 | 当前实现 | 自动覆盖范围 |
 |---|---|---|---|
-| A | 原生生命周期 hooks | Hermes Adapter | `session.started`、`turn.started`、`turn.completed`；结束 hook 不可靠，不安装 |
+| A | 原生生命周期 hooks | Hermes Adapter；Codex hooks Adapter（当前实测 `0.171.0-alpha.13`） | Hermes 覆盖 `session.started`、`turn.started`、`turn.completed`；Codex 覆盖全部 4 个生命周期事件 |
 | B | 进程包装器 | `shendu run` | 包装进程的启动、工作轮次和结束 |
-| C | MCP/CLI/REST 主动上报 | Codex 通过 MCP；任意支持 CLI/REST 的 Agent | 取决于 Agent 是否实际调用工具 |
+| C | MCP/CLI/REST 主动上报 | 任意具备真实主动调用能力的 Agent；旧 Codex 运行时降级到此路径 | 取决于 Agent 是否实际调用工具 |
 
 重要边界：
 
 - Agent 品牌名只能用于选择 Adapter，不能单独作为能力证据；
 - “MCP 工具存在”不等于 Agent 会自动调用；
 - “MCP 已注册”不等于已经自动监听或捕获完整会话；
-- Codex 当前严格属于 C 级主动上报；
+- Codex hooks Adapter（当前实测 `0.171.0-alpha.13`）只自动记录生命周期和有限摘要，不会自动生成语义检查点或交接包；
+- Codex 0.139 虽然曾声明 hooks stable，但普通会话未实际执行用户生命周期 hooks，因此按运行证据降级为 C；
 - 没有可靠生命周期接口的 Agent 会得到 B/C 降级说明，神都不会虚假承诺完整自动捕获；
 - Adapter 只负责能力探测、配置安装和事件翻译，所有事件最终进入同一个标准 Agent Event 入口。
 
@@ -126,9 +130,24 @@ SHENDU_URL=http://127.0.0.1:8799 ./bin/shendu attach --auto
 ./bin/shendu run --agent generic --name "我的 Agent 会话" -- <agent-command>
 ```
 
-### stdio MCP
+### Codex 生命周期 hooks
 
-支持原生 MCP 的 Agent 可以使用统一入口完成凭证和注册；未知 MCP 客户端应使用下面的通用配置：
+Codex A 级能力由运行时版本门槛和 `codex features list` 的 hooks 能力声明确认；安装后还必须通过 Codex 官方 app-server 的 `hooks/list` 确认神都管理的 4 个 handlers 均为 trusted，并用全新会话完成运行时验收。trusted 是运行前置条件，不是 A 级分类门槛。
+
+当前安装的生命周期映射：
+
+```text
+SessionStart      -> session.started
+UserPromptSubmit  -> turn.started
+Stop              -> turn.completed
+SessionEnd        -> session.ended
+```
+
+`SessionStart` 只建立 AgentSession；第一条用户 Prompt 才创建或复用 Task，并创建 Execution。hooks 会保留有限 Prompt/最终回复摘要，但不保存完整会话正文。Codex 仍需要主动调用 `checkpoint`、`decision` 和 `handoff` 来记录高信号语义状态。
+
+### 可选 stdio MCP
+
+stdio MCP 是主动语义上报接口，不是 Codex A 级 hooks 的替代品，也不是默认自动接入路径。需要 `task_context`、`task_checkpoint`、`task_handoff` 等工具调用的 Agent，可以额外配置：
 
 ```json
 {
@@ -145,14 +164,14 @@ SHENDU_URL=http://127.0.0.1:8799 ./bin/shendu attach --auto
 
 `agent_event`、`task_list`、`task_context`、`task_create`、`task_claim`、`task_checkpoint`、`task_handoff`、`task_complete`、`subtask_create`、`subtask_update`、`decision_record`、`artifact_register`、`transcript_import`、`attachment_upload`。
 
-Codex 注册示例（`attach --auto` 在检测到真实 MCP 管理命令时会自动执行等价操作）：
+如果希望在 Codex 中额外启用主动工具，可手动注册：
 
 ```bash
 codex mcp add shendu -- /absolute/path/to/shendu mcp --agent codex
 codex mcp list
 ```
 
-注册后必须新建会话，旧会话不会热加载 MCP Server。Codex 只有在实际调用 `agent_event` 或任务工具时才写入神都。
+注册后必须新建会话，旧会话不会热加载 MCP Server。MCP 工具只有被实际调用时才写入语义事件；它不会替代 hooks，也不会自动抓取完整会话。
 
 ### REST / OpenAPI
 

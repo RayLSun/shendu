@@ -72,7 +72,7 @@ func runAttach(args []string) error {
 		Project:         anchor,
 		Detection:       detection,
 		ServerReachable: healthOK(*baseURL),
-		TestEventPolicy: "session.started only: verifies authentication and the write path without creating a building or room",
+		TestEventPolicy: "session.started then session.ended: verifies authentication and the write path without creating a building or room",
 		NextActions:     append([]string(nil), detection.Instructions...),
 	}
 
@@ -150,8 +150,8 @@ func installedAdapterFor(ctx context.Context, detection adapter.Detection, dryRu
 			return nil, err
 		}
 		return &result, nil
-	case "codex-mcp":
-		result, err := adapter.InstallCodexMCP(ctx, executable, agentName, dryRun)
+	case "codex-hooks":
+		result, err := adapter.InstallCodexHooks(adapter.CodexHooksPath(), agentName, executable, dryRun)
 		if err != nil {
 			return nil, err
 		}
@@ -407,9 +407,20 @@ func runAgentProcess(args []string) error {
 }
 
 func runHook(args []string) error {
-	if len(args) == 0 || args[0] != "hermes" {
-		return errors.New("usage: shendu hook hermes --agent hermes --event EVENT")
+	if len(args) == 0 {
+		return errors.New("usage: shendu hook <hermes|codex> --agent NAME --event EVENT")
 	}
+	switch args[0] {
+	case "hermes":
+		return runHermesHook(args[1:])
+	case "codex":
+		return runCodexHook(args[1:])
+	default:
+		return fmt.Errorf("unsupported hook adapter %q", args[0])
+	}
+}
+
+func runHermesHook(args []string) error {
 	fs := flag.NewFlagSet("hook hermes", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	agentNameFlag := fs.String("agent", "hermes", "agent name")
@@ -419,7 +430,7 @@ func runHook(args []string) error {
 	cwd := fs.String("cwd", "", "project directory override")
 	projectKey := fs.String("project-key", "", "explicit fallback project key")
 	asJSON := fs.Bool("json", false, "print JSON result")
-	if err := parseFlags(fs, args[1:]); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	if err := adapter.ValidateAgentName(*agentNameFlag); err != nil {
@@ -462,6 +473,66 @@ func runHook(args []string) error {
 		return err
 	}
 	cfg, _, err := ensureAgentConfig(*baseURL, *agentNameFlag, "hermes")
+	if err != nil {
+		return err
+	}
+	result, err := sdclient.New(cfg.BaseURL, cfg.Token).SendAgentEvent(context.Background(), event)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return printJSON(result)
+	}
+	return nil
+}
+
+func runCodexHook(args []string) error {
+	fs := flag.NewFlagSet("hook codex", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	agentNameFlag := fs.String("agent", "codex", "agent name")
+	eventName := fs.String("event", "", "Codex lifecycle event name")
+	_ = fs.String("managed-by", "", "internal managed hook marker")
+	baseURL := fs.String("url", "", "神都 server URL")
+	cwd := fs.String("cwd", "", "project directory override")
+	projectKey := fs.String("project-key", "", "explicit fallback project key")
+	asJSON := fs.Bool("json", false, "print JSON result")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if err := adapter.ValidateAgentName(*agentNameFlag); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*eventName) == "" {
+		return errors.New("hook event is required")
+	}
+	data, err := io.ReadAll(io.LimitReader(os.Stdin, (8<<20)+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > 8<<20 {
+		return errors.New("Codex hook payload exceeds 8 MiB")
+	}
+	input, err := adapter.ParseCodexHookInput(data)
+	if err != nil {
+		return err
+	}
+	resolveCWD := firstNonEmpty(*cwd, input.CWD)
+	anchor, err := adapter.ResolveProject(resolveCWD, *projectKey, "")
+	if err != nil {
+		return err
+	}
+	event, err := adapter.TranslateCodexHook(*eventName, input, anchor, *agentNameFlag)
+	if err != nil {
+		return err
+	}
+	*baseURL = strings.TrimRight(*baseURL, "/")
+	if *baseURL == "" {
+		*baseURL = defaultBaseURLEnv()
+	}
+	if err := ensureServer(*baseURL); err != nil {
+		return err
+	}
+	cfg, _, err := ensureAgentConfig(*baseURL, *agentNameFlag, "codex")
 	if err != nil {
 		return err
 	}
@@ -654,12 +725,13 @@ func projectClient(baseURL, agentName, kind string) (*sdclient.Client, error) {
 func sendAttachProbe(cfg agentConfig, agentName string, anchor adapter.ProjectAnchor) (domain.AgentEventResult, error) {
 	hostID := adapter.HostID()
 	sessionID := "attach-probe:" + safeName(agentName) + ":" + hostID
-	payload := map[string]any{"purpose": "verify authentication and write path only"}
-	key, err := adapter.IdempotencyKeyWithPayload(agentName, "attach-probe", hostID, sessionID, "", model.AgentEventSessionStarted, payload)
+	client := sdclient.New(cfg.BaseURL, cfg.Token)
+	startPayload := map[string]any{"purpose": "verify authentication and write path only"}
+	key, err := adapter.IdempotencyKeyWithPayload(agentName, "attach-probe", hostID, sessionID, "", model.AgentEventSessionStarted, startPayload)
 	if err != nil {
 		return domain.AgentEventResult{}, err
 	}
-	event := model.AgentEvent{
+	started, err := client.SendAgentEvent(context.Background(), model.AgentEvent{
 		SchemaVersion:  "1.0",
 		EventID:        adapter.EventID(key),
 		IdempotencyKey: key,
@@ -673,9 +745,36 @@ func sendAttachProbe(cfg agentConfig, agentName string, anchor adapter.ProjectAn
 		},
 		Workspace: adapter.WorkspaceFromAnchor(anchor),
 		Session:   model.AgentEventSession{ExternalSessionID: sessionID},
-		Payload:   payload,
+		Payload:   startPayload,
+	})
+	if err != nil {
+		return domain.AgentEventResult{}, err
 	}
-	return sdclient.New(cfg.BaseURL, cfg.Token).SendAgentEvent(context.Background(), event)
+
+	endPayload := map[string]any{"purpose": "close attach probe session", "status": "completed"}
+	endKey, err := adapter.IdempotencyKeyWithPayload(agentName, "attach-probe", hostID, sessionID, "", model.AgentEventSessionEnded, endPayload)
+	if err != nil {
+		return domain.AgentEventResult{}, err
+	}
+	if _, err := client.SendAgentEvent(context.Background(), model.AgentEvent{
+		SchemaVersion:  "1.0",
+		EventID:        adapter.EventID(endKey),
+		IdempotencyKey: endKey,
+		EventType:      model.AgentEventSessionEnded,
+		OccurredAt:     time.Now().UTC(),
+		Source: model.AgentEventSource{
+			Adapter:  "attach-probe",
+			Agent:    agentName,
+			HostID:   hostID,
+			Platform: currentPlatform(),
+		},
+		Workspace: adapter.WorkspaceFromAnchor(anchor),
+		Session:   model.AgentEventSession{ExternalSessionID: sessionID},
+		Payload:   endPayload,
+	}); err != nil {
+		return domain.AgentEventResult{}, fmt.Errorf("close attach probe session: %w", err)
+	}
+	return started, nil
 }
 
 func standardEventIdempotencyKey(agentName, adapterName, hostID, sessionID, turnID, eventType string, payload map[string]any) (string, error) {
