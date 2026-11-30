@@ -231,3 +231,91 @@ func writeTestJSON(t *testing.T, w http.ResponseWriter, status int, value any) {
 		t.Errorf("encode response: %v", err)
 	}
 }
+
+func TestSendAgentEventUsesStableIdempotencyKey(t *testing.T) {
+	t.Parallel()
+	const key = "stable-agent-event-key"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/agent-events" {
+			t.Errorf("request = %s %s", r.Method, r.URL.Path)
+		}
+		if got := r.Header.Get("Idempotency-Key"); got != key {
+			t.Errorf("idempotency key = %q, want %q", got, key)
+		}
+		var event model.AgentEvent
+		if err := json.NewDecoder(r.Body).Decode(&event); err != nil {
+			t.Errorf("decode event: %v", err)
+		}
+		if event.IdempotencyKey != key {
+			t.Errorf("event key = %q", event.IdempotencyKey)
+		}
+		writeTestJSON(t, w, http.StatusAccepted, model.AgentEventResult{
+			Accepted: true, EventID: event.EventID, SessionID: "session-1", EventType: event.EventType,
+		})
+	}))
+	defer server.Close()
+
+	event := model.AgentEvent{
+		SchemaVersion: "1.0", EventID: "event-1", IdempotencyKey: key,
+		EventType: model.AgentEventSessionStarted,
+		Session:   model.AgentEventSession{ExternalSessionID: "session-1"},
+	}
+	result, err := New(server.URL, "token").SendAgentEvent(context.Background(), event)
+	if err != nil {
+		t.Fatalf("send agent event: %v", err)
+	}
+	if !result.Accepted || result.SessionID != "session-1" {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
+func TestProjectLinkClient(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/project-links":
+			calls.Add(1)
+			if got := r.Header.Get("Idempotency-Key"); got == "" {
+				t.Error("missing idempotency key")
+			}
+			var req model.ProjectLinkRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Errorf("decode request: %v", err)
+			}
+			writeTestJSON(t, w, http.StatusCreated, model.ProjectLink{
+				ID: "link-1", ProjectKey: req.ProjectKey, TaskID: "task-1", Title: req.Title,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/project-links":
+			calls.Add(1)
+			writeTestJSON(t, w, http.StatusOK, map[string]any{"project_links": []model.ProjectLink{
+				{ID: "link-1", ProjectKey: "git:example/repo", TaskID: "task-1"},
+			}})
+		default:
+			t.Errorf("unexpected request = %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	client := New(server.URL, "token")
+	link, err := client.LinkProject(context.Background(), model.ProjectLinkRequest{
+		ProjectKey: "git:example/repo", Title: "示例项目",
+	})
+	if err != nil {
+		t.Fatalf("link project: %v", err)
+	}
+	if link.ID != "link-1" || link.TaskID != "task-1" {
+		t.Fatalf("link = %+v", link)
+	}
+	links, err := client.ListProjectLinks(context.Background())
+	if err != nil {
+		t.Fatalf("list project links: %v", err)
+	}
+	if len(links) != 1 || links[0].ID != "link-1" {
+		t.Fatalf("links = %+v", links)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("calls = %d", calls.Load())
+	}
+}

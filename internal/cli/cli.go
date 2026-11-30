@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RayLSun/shendu/internal/adapter"
 	"github.com/RayLSun/shendu/internal/api"
 	"github.com/RayLSun/shendu/internal/domain"
 	"github.com/RayLSun/shendu/internal/mcp"
@@ -50,6 +51,18 @@ func Run(args []string) int {
 		err = runServe(args[1:])
 	case "connect":
 		err = runConnect(args[1:])
+	case "attach":
+		err = runAttach(args[1:])
+	case "hook":
+		err = runHook(args[1:])
+	case "run":
+		err = runAgentProcess(args[1:])
+	case "doctor":
+		err = runDoctor(args[1:])
+	case "project":
+		err = runProject(args[1:])
+	case "event":
+		err = runEvent(args[1:])
 	case "task":
 		err = runTask(args[1:])
 	case "heartbeat":
@@ -80,6 +93,10 @@ func Run(args []string) int {
 		err = fmt.Errorf("unknown command %q (run `shendu help`)", args[0])
 	}
 	if err != nil {
+		var exitErr *exitCodeError
+		if errors.As(err, &exitErr) {
+			return exitErr.code
+		}
 		fmt.Fprintln(os.Stderr, "error:", err)
 		return 1
 	}
@@ -92,6 +109,13 @@ func printHelp() {
 用法:
   shendu serve [--addr 127.0.0.1:8787] [--db PATH] [--no-seed]
               [--backup-dir PATH] [--backup-interval 24h] [--backup-keep 7]
+  shendu attach --auto [--agent NAME] [--kind KIND] [--dry-run] [--json]
+  shendu doctor [--agent NAME] [--kind KIND] [--json]
+  shendu run --agent NAME --name DISPLAY -- <command...>
+  shendu hook hermes --agent hermes --event EVENT < payload.json
+  shendu project link [--task-id ID] [--json]
+  shendu project links [--json]
+  shendu event send --agent NAME --file - [--json]
   shendu connect --agent codex --kind codex [--platform darwin] [--no-start]
   shendu mcp --agent codex [--url URL] [--no-start]
   shendu task list --agent codex [--json]
@@ -242,6 +266,9 @@ func runConnect(args []string) error {
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
+	if err := adapter.ValidateAgentName(*name); err != nil {
+		return err
+	}
 	*baseURL = strings.TrimRight(*baseURL, "/")
 	if *baseURL == "" {
 		*baseURL = defaultBaseURLEnv()
@@ -251,47 +278,36 @@ func runConnect(args []string) error {
 			return err
 		}
 	}
-	req := domain.AgentConnectRequest{Name: *name, Kind: *kind, Platform: *platform}
-	var response domain.AgentConnectResponse
-	if err := doJSON(http.MethodPost, *baseURL+"/api/v1/agents/connect", "", "", req, &response); err != nil {
-		return err
-	}
-	config := agentConfig{
-		AgentID:   response.Agent.ID,
-		Name:      response.Agent.Name,
-		Kind:      response.Agent.Kind,
-		BaseURL:   response.BaseURL,
-		Token:     response.Token,
-		CreatedAt: time.Now().UTC(),
-	}
-	path, err := saveAgentConfig(config)
+	config, response, path, err := connectAgent(*baseURL, *name, *kind, *platform)
 	if err != nil {
 		return err
 	}
 	fmt.Printf("Agent %q 已接入神都。\n", config.Name)
 	fmt.Printf("凭证: %s\n", path)
+	guide, err := personalizeGuide(response.Guide)
+	if err != nil {
+		return err
+	}
 	fmt.Println("下一步：在 Agent 中使用下面提示词。")
 	fmt.Println()
-	fmt.Println(personalizeGuide(response.Guide))
+	fmt.Println(guide)
 	return nil
 }
 
-func personalizeGuide(guide string) string {
+func personalizeGuide(guide string) (string, error) {
 	exe, err := os.Executable()
 	if err != nil || exe == "" {
-		return guide
+		return guide, nil
 	}
-	return strings.ReplaceAll(guide, "`shendu ", "`"+quotedExecutable(exe)+" ")
+	quoted, err := quotedExecutable(exe)
+	if err != nil {
+		return "", err
+	}
+	return strings.ReplaceAll(guide, "`shendu ", "`"+quoted+" "), nil
 }
 
-func quotedExecutable(path string) string {
-	if !strings.ContainsAny(path, " \t\"'") {
-		return path
-	}
-	if runtime.GOOS == "windows" {
-		return `"` + strings.ReplaceAll(path, `"`, `""`) + `"`
-	}
-	return "'" + strings.ReplaceAll(path, "'", `'"'"'`) + "'"
+func quotedExecutable(path string) (string, error) {
+	return adapter.ShellQuote(path)
 }
 
 func runTask(args []string) error {
@@ -610,6 +626,9 @@ func runMCP(args []string) error {
 	baseURL := fs.String("url", "", "override server URL")
 	noStart := fs.Bool("no-start", false, "do not auto-start a local server")
 	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if err := adapter.ValidateAgentName(*agent); err != nil {
 		return err
 	}
 	cfg, err := loadAgent(*agent, *baseURL)

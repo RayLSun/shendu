@@ -179,6 +179,171 @@ func TestAgentTokenCannotCrossWorkspace(t *testing.T) {
 	if status != http.StatusUnauthorized {
 		t.Fatalf("cross-workspace token status = %d, want 401, body = %s", status, data)
 	}
+	event := domain.AgentEvent{
+		SchemaVersion: "1.0",
+		EventType:     domain.AgentEventSessionStarted,
+		OccurredAt:    now,
+		Source:        domain.AgentEventSource{Adapter: "test", Agent: "other-agent", HostID: "host"},
+		Workspace:     domain.AgentEventWorkspace{ProjectKey: "project-other"},
+		Session:       domain.AgentEventSession{ExternalSessionID: "session-other"},
+	}
+	status, data = ts.request(t, http.MethodPost, "/api/v1/agent-events", otherToken, "cross-workspace-event", event)
+	if status != http.StatusUnauthorized {
+		t.Fatalf("cross-workspace agent event status = %d, want 401, body = %s", status, data)
+	}
+	status, data = ts.request(t, http.MethodPost, "/api/v1/project-links", otherToken, "cross-workspace-link", domain.ProjectLinkRequest{
+		ProjectKey: "project-other", Title: "其他工作区",
+	})
+	if status != http.StatusUnauthorized {
+		t.Fatalf("cross-workspace project link status = %d, want 401, body = %s", status, data)
+	}
+}
+
+func TestAgentEventAPIRequiresBearerToken(t *testing.T) {
+	ts := newTestServer(t)
+	event := domain.AgentEvent{
+		SchemaVersion: "1.0",
+		EventType:     domain.AgentEventSessionStarted,
+		OccurredAt:    time.Now().UTC(),
+		Source:        domain.AgentEventSource{Adapter: "test", Agent: "event-agent", HostID: "host-a"},
+		Workspace:     domain.AgentEventWorkspace{ProjectKey: "project-auth"},
+		Session:       domain.AgentEventSession{ExternalSessionID: "session-auth"},
+	}
+	for _, token := range []string{"", "sd_invalid"} {
+		status, data := ts.request(t, http.MethodPost, "/api/v1/agent-events", token, "", event)
+		if status != http.StatusUnauthorized {
+			t.Fatalf("token %q status = %d, want 401, body = %s", token, status, data)
+		}
+	}
+}
+
+func TestAgentEventAPIAcceptsAndReplaysIdempotencyKey(t *testing.T) {
+	ts := newTestServer(t)
+	agent := ts.connect(t, "event-api-agent")
+	event := domain.AgentEvent{
+		SchemaVersion: "1.0",
+		EventType:     domain.AgentEventTurnStarted,
+		OccurredAt:    time.Now().UTC(),
+		Source:        domain.AgentEventSource{Adapter: "test-api", Agent: agent.Agent.Name, HostID: "host-api"},
+		Workspace:     domain.AgentEventWorkspace{ProjectKey: "project-api-event", ProjectTitle: "API 事件大楼"},
+		Session:       domain.AgentEventSession{ExternalSessionID: "session-api", ExternalTurnID: "turn-api"},
+		Payload:       map[string]any{"summary": "开始执行"},
+	}
+	status, data := ts.request(t, http.MethodPost, "/api/v1/agent-events", agent.Token, "event-api-key", event)
+	if status != http.StatusAccepted {
+		t.Fatalf("first event status = %d, body = %s", status, data)
+	}
+	var first domain.AgentEventResult
+	if err := json.Unmarshal(data, &first); err != nil {
+		t.Fatalf("decode first event: %v", err)
+	}
+	if !first.Accepted || first.Replay || first.TaskID == "" || first.ExecutionID == "" {
+		t.Fatalf("unexpected first event result: %+v", first)
+	}
+
+	status, data = ts.request(t, http.MethodPost, "/api/v1/agent-events", agent.Token, "event-api-key", event)
+	if status != http.StatusAccepted {
+		t.Fatalf("replay event status = %d, body = %s", status, data)
+	}
+	var replay domain.AgentEventResult
+	if err := json.Unmarshal(data, &replay); err != nil {
+		t.Fatalf("decode replay event: %v", err)
+	}
+	if !replay.Replay || replay.EventID != first.EventID || replay.TaskID != first.TaskID || replay.ExecutionID != first.ExecutionID {
+		t.Fatalf("replay did not return original result: first=%+v replay=%+v", first, replay)
+	}
+}
+
+func TestProjectLinkAPIAllowsLoopbackAndRejectsRemoteAnonymous(t *testing.T) {
+	ts := newTestServer(t)
+	task := ts.createTask(t, "项目关联大楼")
+	reqBody := domain.ProjectLinkRequest{
+		ProjectKey: "git:example.com/project-link.git", TaskID: task.ID, Title: task.Title,
+	}
+	status, data := ts.request(t, http.MethodPost, "/api/v1/project-links", "", "project-link-loopback", reqBody)
+	if status != http.StatusCreated {
+		t.Fatalf("loopback project link status = %d, body = %s", status, data)
+	}
+	var link domain.ProjectLink
+	if err := json.Unmarshal(data, &link); err != nil {
+		t.Fatalf("decode project link: %v", err)
+	}
+	if link.TaskID != task.ID || link.ProjectKey != reqBody.ProjectKey {
+		t.Fatalf("unexpected project link: %+v", link)
+	}
+
+	remoteBody, err := json.Marshal(reqBody)
+	if err != nil {
+		t.Fatalf("marshal remote link: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/project-links", bytes.NewReader(remoteBody))
+	req.RemoteAddr = "203.0.113.30:4567"
+	req.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	New(ts.store, nil, "http://127.0.0.1:8787").Handler().ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("remote anonymous link status = %d, want 401, body = %s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestProjectLinkAPIIdempotencyAndConflict(t *testing.T) {
+	ts := newTestServer(t)
+	firstTask := ts.createTask(t, "第一栋关联楼")
+	secondTask := ts.createTask(t, "第二栋关联楼")
+	reqBody := domain.ProjectLinkRequest{
+		ProjectKey: "git:example.com/link-idempotency.git", TaskID: firstTask.ID, Title: firstTask.Title,
+	}
+	status, data := ts.request(t, http.MethodPost, "/api/v1/project-links", "", "link-key", reqBody)
+	if status != http.StatusCreated {
+		t.Fatalf("first link status = %d, body = %s", status, data)
+	}
+	var first domain.ProjectLink
+	if err := json.Unmarshal(data, &first); err != nil {
+		t.Fatalf("decode first link: %v", err)
+	}
+	status, data = ts.request(t, http.MethodPost, "/api/v1/project-links", "", "link-key", reqBody)
+	if status != http.StatusCreated {
+		t.Fatalf("replay link status = %d, body = %s", status, data)
+	}
+	var replay domain.ProjectLink
+	if err := json.Unmarshal(data, &replay); err != nil {
+		t.Fatalf("decode replay link: %v", err)
+	}
+	if replay.ID != first.ID || replay.TaskID != first.TaskID {
+		t.Fatalf("link replay changed result: first=%+v replay=%+v", first, replay)
+	}
+	conflict := reqBody
+	conflict.TaskID = secondTask.ID
+	conflict.Title = secondTask.Title
+	status, data = ts.request(t, http.MethodPost, "/api/v1/project-links", "", "link-conflict-key", conflict)
+	if status != http.StatusConflict {
+		t.Fatalf("conflicting link status = %d, want 409, body = %s", status, data)
+	}
+}
+
+func TestProjectLinkAPIList(t *testing.T) {
+	ts := newTestServer(t)
+	task := ts.createTask(t, "可列出关联楼")
+	projectKey := "git:example.com/list-links.git"
+	status, data := ts.request(t, http.MethodPost, "/api/v1/project-links", "", "list-link", domain.ProjectLinkRequest{
+		ProjectKey: projectKey, TaskID: task.ID, Title: task.Title,
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create link status = %d, body = %s", status, data)
+	}
+	status, data = ts.request(t, http.MethodGet, "/api/v1/project-links", "", "", nil)
+	if status != http.StatusOK {
+		t.Fatalf("list links status = %d, body = %s", status, data)
+	}
+	var result struct {
+		ProjectLinks []domain.ProjectLink `json:"project_links"`
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
+		t.Fatalf("decode links: %v", err)
+	}
+	if len(result.ProjectLinks) != 1 || result.ProjectLinks[0].ProjectKey != projectKey {
+		t.Fatalf("unexpected project links: %+v", result.ProjectLinks)
+	}
 }
 
 func TestClaimReplayConflictAndHandoffTakeover(t *testing.T) {
@@ -697,6 +862,8 @@ func TestOpenAPIIsValidAndMatchesRoutes(t *testing.T) {
 		"/api/v1/workspace/import":                      {"post"},
 		"/api/v1/agents/connect":                        {"post"},
 		"/api/v1/agents/me":                             {"get"},
+		"/api/v1/agent-events":                          {"post"},
+		"/api/v1/project-links":                         {"get", "post"},
 	}
 	if len(spec.Paths) != len(expected) {
 		t.Fatalf("OpenAPI paths = %d, want %d", len(spec.Paths), len(expected))

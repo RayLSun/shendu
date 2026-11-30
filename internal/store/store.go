@@ -87,6 +87,9 @@ func (s *Store) WorkspaceID() string { return s.workspaceID }
 func (s *Store) OwnerID() string     { return s.ownerID }
 
 func (s *Store) Migrate(ctx context.Context) error {
+	if err := s.migrateAgentSessionHost(ctx); err != nil {
+		return err
+	}
 	schema, err := schemaFS.ReadFile("schema.sql")
 	if err != nil {
 		return fmt.Errorf("read schema: %w", err)

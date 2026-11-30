@@ -18,7 +18,7 @@
 | HTTP 服务 | Go 标准库 `net/http` | 无额外 Web 框架 |
 | 数据库 | SQLite | 单文件、本地事务、WAL |
 | CLI | Go | 与服务端同二进制 |
-| MCP | Go，stdio JSON-RPC | 13 个 Agent 工具 |
+| MCP | Go，stdio JSON-RPC | 14 个 Agent 工具 |
 | 协议 | OpenAPI 3.1 | 运行中由 `/openapi.yaml` 提供 |
 | SDK | Go `pkg/client`、`pkg/model` | 与本地 API 同步 |
 | Web | React + TypeScript + Vite | 浏览器 UI |
@@ -42,7 +42,7 @@ REST/SDK ───HTTP──┘             |
 
 接口：
 
-- CLI：`shendu task ...`、`checkpoint`、`handoff`、`workspace ...`；
+- CLI：`shendu attach --auto`、`doctor`、`run`、`hook`、`project`、`event`、`task ...`、`checkpoint`、`handoff`、`workspace ...`；
 - REST：`/api/v1/*`；
 - OpenAPI：`/openapi.yaml`；
 - stdio MCP：`shendu mcp --agent <name>`；
@@ -70,6 +70,7 @@ REST/SDK ───HTTP──┘             |
 
 ```text
 cmd/shendu/              程序入口
+internal/adapter/        Agent 能力探测、生命周期事件翻译和配置安装
 internal/api/            HTTP 路由、认证、SSE、静态资源
 internal/cli/            CLI、自动启动、凭证管理、备份命令
 internal/city/           确定性城市布局与依赖道路数据
@@ -100,6 +101,9 @@ cp openapi.yaml internal/api/openapi.yaml
 - `tasks`
 - `subtasks`
 - `executions`
+- `project_links`
+- `agent_sessions`
+- `agent_events`
 - `leases`
 - `events`
 - `decisions`
@@ -115,12 +119,45 @@ cp openapi.yaml internal/api/openapi.yaml
 - Token 只保存 SHA-256 哈希；
 - Event 可带 `request_id`，在 Workspace 内建立唯一索引；
 - Agent Token 绑定 Workspace 和 Agent；
+- ProjectLink 将一个项目锚点稳定绑定到一个 Task，`(workspace_id, project_key)` 唯一；
+- AgentSession 通过 `(workspace_id, agent_id, host_id, external_session_id)` 隔离不同主机的同名会话；
+- AgentEvent 使用 `(workspace_id, idempotency_key)` 唯一，重放不会重复建楼、建房或追加日志；
 - Lease 指向具体 Execution；
 - Handoff 可以关联具体 Execution，也可仅归属 Task；
 - `task_dependencies` 禁止自依赖并记录语义依赖边；
 - 附件和转录属于本机文件，数据库保存 Artifact 元数据。
 
-## 6. 任务生命周期
+## 6. Agent 接入与事件写路径
+
+用户侧统一执行：
+
+```bash
+shendu attach --auto
+```
+
+`internal/adapter` 负责识别当前宿主并探测可验证能力，用户不需要手工选择接入级别：
+
+| 级别 | 接入方式 | 当前实现与边界 |
+|---|---|---|
+| A | 原生生命周期 hooks | Hermes Adapter；覆盖 `session.started`、`turn.started`、`turn.completed`，不安装时机不可靠的结束 hook |
+| B | 进程包装器 | `shendu run`；覆盖被包装进程的启动、工作轮次和结束 |
+| C | MCP/CLI/REST 主动上报 | Codex 及其他具备真实主动调用能力的宿主；是否记录取决于 Agent 实际调用工具 |
+
+能力判断必须基于证据，品牌名称只用于选择 Adapter。例如 Hermes 需要有可执行文件或运行环境证据，Codex 必须通过真实的 `codex mcp` 管理命令确认 MCP 注册能力。未知 MCP 宿主只输出配置指引，不自动修改未知格式的配置。
+
+安全顺序固定为：解析项目锚点、检查服务、建立凭证、验证标准事件写入、最后安装 Adapter。服务、凭证或写路径失败时不能留下指向不可用服务的 Agent 配置。`--dry-run` 零配置写入、零凭证申请、零真实业务事件。
+
+所有 Adapter 最终都调用同一个 `POST /api/v1/agent-events` 写入标准事件。关键建楼语义：
+
+- `session.started` 只建立或更新 AgentSession，不创建 Task 和 Execution；
+- 第一次实质 `turn.started` 才创建或复用 Task，并创建 Execution 房间；
+- 同一项目的新 session 复用 Task、新建 Execution；恢复旧 session 复用原 Execution；
+- `session.ended` 只关闭已有房间；
+- 完整会话正文不自动捕获，日志和转录仍通过显式导入补充。
+
+MCP 注册成功只表示宿主可以发现神都工具，不等于 Agent 会自动调用，也不等于神都已经捕获完整会话。
+
+## 7. 任务生命周期
 
 ```text
 planned
@@ -140,7 +177,7 @@ planned
 
 当前实现允许任务创建为合法状态，并在 Claim 时进入 `active`。Checkpoint 更新进度和相关状态；Handoff 释放租约；Complete 将任务标记为 `done`。更严格的任意状态迁移 API 仍在后续范围。
 
-## 7. 租约与写并发
+## 8. 租约与写并发
 
 Claim 默认创建 30 分钟租约和对应 Execution。
 
@@ -153,7 +190,7 @@ Claim 默认创建 30 分钟租约和对应 Execution。
 - Handoff 默认释放租约，使下一位 Agent 可以立即领取；
 - 相同 Agent 与相同幂等键重放 Claim 返回原结果。
 
-## 8. 幂等
+## 9. 幂等
 
 写接口支持：
 
@@ -163,7 +200,7 @@ Idempotency-Key: <stable-key>
 
 相同 Workspace 和相同 key 的重放请求返回第一次写入产生的结果或事件，不重复追加业务记录。客户端在重试时不应生成新的 key。
 
-## 9. 认证与安全边界
+## 10. 认证与安全边界
 
 - 服务只监听 loopback；
 - Agent 写操作需要 Bearer Token；
@@ -175,7 +212,7 @@ Idempotency-Key: <stable-key>
 
 本地读接口、工作区导入导出接口依赖本机可信环境，不提供公网级认证。因此不能把本地版改成 `0.0.0.0` 对外服务；CLI 会拒绝此类监听配置。
 
-## 10. 导入、附件与备份
+## 11. 导入、附件与备份
 
 Workspace JSON 导出包含：
 
@@ -184,7 +221,8 @@ Workspace JSON 导出包含：
 - Task、Subtask、Execution；
 - 全部 Event；
 - Decision、Artifact 元数据、Handoff；
-- TaskDependency。
+- TaskDependency；
+- ProjectLink、AgentSession 和 AgentEvent。
 
 Workspace JSON 不包含：
 
@@ -201,7 +239,7 @@ shendu connect --agent <name> --kind <kind>
 
 SQLite 备份默认每 24 小时执行，保留 7 份；支持手动备份、恢复和清理。SQLite 备份同样不包含 `attachments/` 与 `transcripts/` 文件，这两类内容必须单独备份。
 
-## 11. 城市生成
+## 12. 城市生成
 
 `internal/city` 只消费语义数据，不读取前端坐标。
 
@@ -221,7 +259,7 @@ SQLite 备份默认每 24 小时执行，保留 7 份；支持手动备份、恢
 - 返回的 `buffer` 字段为宫殿净空提示值 `40`；
 - Web 端将同一份城市语义数据投影为程序化 SVG 等距场景，不另建一套手工坐标或模型数据。
 
-## 12. HTTP API
+## 13. HTTP API
 
 完整机器可读协议见 `openapi.yaml`；运行中通过 `/openapi.yaml` 提供。主要路由：
 
@@ -253,9 +291,12 @@ GET   /api/v1/workspace/export
 POST  /api/v1/workspace/import
 POST  /api/v1/agents/connect
 GET   /api/v1/agents/me
+POST  /api/v1/agent-events
+POST  /api/v1/project-links
+GET   /api/v1/project-links
 ```
 
-## 13. Web 实时刷新
+## 14. Web 实时刷新
 
 - 前端订阅 `/api/v1/events/stream`；
 - 收到事件后在 250ms 防抖窗口结束时刷新城市和任务数据；
@@ -263,7 +304,7 @@ GET   /api/v1/agents/me
 - 状态条会显示 `LOCAL · LIVE` 或 `LOCAL · POLL`；
 - 当前使用 SSE，没有 WebSocket。
 
-## 14. 构建与验证
+## 15. 构建与验证
 
 推荐构建：
 
@@ -286,18 +327,19 @@ go build -trimpath -o bin/shendu ./cmd/shendu
 ```bash
 go test ./... -count=1
 go vet ./...
+./bin/shendu attach --auto --dry-run --json
 git diff --check
 ```
 
 Web 构建产物是生成物，不提交到 Git。新克隆仓库必须先执行 `make build`，否则直接 `go build` 只能嵌入占位资源。
 
-## 15. 当前未实现
+## 16. 当前未实现
 
 - 用户账号、多租户和多设备同步；
 - PostgreSQL 云端服务；
 - VPS/公网部署和 `shendu.aibuy168.cn` 接入；
 - 自动捕获完整 Agent 会话；
-- hooks、日志导入和自动转录导入；
+- 日志导入和自动转录导入；
 - 细粒度 scopes 管理界面；
 - Token 撤销与轮换 UI；
 - 云端正版 `shendu-cloud`。

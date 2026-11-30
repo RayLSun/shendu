@@ -123,6 +123,12 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, error)
 		return nil, fmt.Errorf("invalid tools/call params: %w", err)
 	}
 	switch params.Name {
+	case "agent_event":
+		var event model.AgentEvent
+		if err := decodeArgs(params.Arguments, &event); err != nil {
+			return nil, err
+		}
+		return s.Client.SendAgentEvent(ctx, event)
 	case "task_list":
 		return s.Client.ListTasks(ctx)
 	case "task_context":
@@ -361,6 +367,32 @@ func rawID(raw json.RawMessage) any {
 
 func toolDefinitions() []map[string]any {
 	return []map[string]any{
+		tool("agent_event", "写入与 Agent 无关的标准生命周期事件；session.started 不建楼，首次实质事件才创建或复用建筑", objectSchema(map[string]any{
+			"schema_version":  enumProperty("事件 schema 版本，默认 1.0", "1", "1.0"),
+			"event_id":        stringProperty("事件 UUID；重放时可复用"),
+			"idempotency_key": stringProperty("稳定幂等键；同一事件重放必须保持一致"),
+			"event_type":      enumProperty("事件类型", model.AgentEventSessionStarted, model.AgentEventTurnStarted, model.AgentEventTurnCompleted, model.AgentEventSessionEnded, model.AgentEventCheckpoint, model.AgentEventSubtaskCreated, model.AgentEventSubtaskUpdated, model.AgentEventDecisionRecorded, model.AgentEventArtifactRegistered, model.AgentEventHandoffCreated),
+			"occurred_at":     stringProperty("RFC3339 时间"),
+			"source": objectSchema(map[string]any{
+				"adapter":       stringProperty("Adapter 名称"),
+				"agent":         stringProperty("Agent 名称"),
+				"agent_version": stringProperty("Agent 版本"),
+				"host_id":       stringProperty("主机标识"),
+				"platform":      stringProperty("操作系统"),
+				"capabilities":  arrayProperty("能力列表"),
+			}),
+			"workspace": objectSchema(map[string]any{
+				"cwd":           stringProperty("当前工作目录"),
+				"project_root":  stringProperty("项目根目录"),
+				"project_key":   stringProperty("稳定项目锚点，如 git:github.com/owner/repo"),
+				"project_title": stringProperty("项目显示名称"),
+			}),
+			"session": objectSchema(map[string]any{
+				"external_session_id": stringProperty("Agent 宿主的会话 ID"),
+				"external_turn_id":    stringProperty("Agent 宿主的回合 ID"),
+			}, "external_session_id"),
+			"payload": map[string]any{"type": "object", "description": "标准事件载荷", "additionalProperties": true},
+		}, "event_type", "session")),
 		tool("task_list", "列出神都任务大楼", objectSchema(map[string]any{})),
 		tool("task_context", "读取任务、楼层、决策、产物、执行和交接上下文", objectSchema(map[string]any{
 			"task_id": stringProperty("任务 ID"),

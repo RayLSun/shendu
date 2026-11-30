@@ -61,8 +61,8 @@ func TestInitializeAndToolsList(t *testing.T) {
 	}
 	listResult := responses[1]["result"].(map[string]any)
 	tools := listResult["tools"].([]any)
-	if len(tools) != 13 {
-		t.Fatalf("tool count = %d, want 13", len(tools))
+	if len(tools) != 14 {
+		t.Fatalf("tool count = %d, want 14", len(tools))
 	}
 	names := make(map[string]bool)
 	for _, raw := range tools {
@@ -72,7 +72,7 @@ func TestInitializeAndToolsList(t *testing.T) {
 			t.Errorf("tool %v missing schema", tool["name"])
 		}
 	}
-	for _, name := range []string{"task_create", "task_context", "task_handoff", "attachment_upload", "transcript_import"} {
+	for _, name := range []string{"agent_event", "task_create", "task_context", "task_handoff", "attachment_upload", "transcript_import"} {
 		if !names[name] {
 			t.Errorf("missing tool %q", name)
 		}
@@ -184,5 +184,54 @@ func TestMethodNotFound(t *testing.T) {
 	errorObject := responses[0]["error"].(map[string]any)
 	if errorObject["code"].(float64) != -32601 {
 		t.Fatalf("error = %+v", errorObject)
+	}
+}
+
+func TestAgentEventUsesStableIdempotencyKey(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/agent-events" {
+			t.Errorf("request = %s %s", r.Method, r.URL.Path)
+		}
+		if got := r.Header.Get("Idempotency-Key"); got != "mcp-stable-key" {
+			t.Errorf("idempotency key = %q", got)
+		}
+		var event model.AgentEvent
+		if err := json.NewDecoder(r.Body).Decode(&event); err != nil {
+			t.Errorf("decode event: %v", err)
+		}
+		if event.EventType != model.AgentEventSessionStarted || event.Session.ExternalSessionID != "mcp-session" {
+			t.Errorf("event = %+v", event)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		_ = json.NewEncoder(w).Encode(model.AgentEventResult{
+			Accepted: true, EventID: event.EventID, SessionID: "session-row", EventType: event.EventType,
+		})
+	}))
+	defer server.Close()
+
+	args, _ := json.Marshal(map[string]any{
+		"schema_version":  "1.0",
+		"event_id":        "mcp-event",
+		"idempotency_key": "mcp-stable-key",
+		"event_type":      model.AgentEventSessionStarted,
+		"session":         map[string]any{"external_session_id": "mcp-session"},
+	})
+	call, _ := json.Marshal(map[string]any{"name": "agent_event", "arguments": json.RawMessage(args)})
+	responses := serveRPC(t, New(client.New(server.URL, "token"), "test"),
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":`+string(call)+`}`,
+	)
+	if len(responses) != 2 {
+		t.Fatalf("responses = %d", len(responses))
+	}
+	result := responses[1]["result"].(map[string]any)
+	if result["isError"] == true {
+		t.Fatalf("agent_event tool error: %+v", result)
+	}
+	structured := result["structuredContent"].(map[string]any)
+	if structured["accepted"] != true || structured["session_id"] != "session-row" {
+		t.Fatalf("structured result = %+v", structured)
 	}
 }

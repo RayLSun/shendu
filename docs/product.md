@@ -67,21 +67,24 @@
 
 ## 5. 标准工作流
 
-1. 用户或 Agent 创建 Task；
-2. Agent 运行 `shendu task list --agent <name>` 查找未完工大楼；
-3. Agent 读取 `task context`，获取 Brief、Subtask、最新 Handoff、事件、决策、产物和租约；
-4. Agent 调用 `task claim` 获得默认 30 分钟的写租约；
-5. Agent 在神都之外完成工作；
-6. Agent 在关键阶段写 `checkpoint`，必要时发送 `heartbeat`；
-7. Agent 按需写 `decision`、登记 `artifact`、上传附件或显式导入会话转录；
-8. Agent 调用 `handoff` 写入已完成、未完成、失败尝试、风险和下一步，同时释放租约；
-9. 未完成时，下一位 Agent 领取同一任务并继续；
-10. 任务完成时，执行者在 `handoff` 释放租约后再次 `claim`，再调用 `complete` 结束任务；
-11. Web 优先通过 SSE 接收刷新信号，并在 250ms 防抖后重新拉取数据；SSE 不可用时由 10 秒轮询兜底。
+1. 用户在目标 Agent 中执行一次 `shendu attach --auto`，由神都探测可验证能力并自动选择 A/B/C 接入；
+2. 用户或 Agent 创建 Task，或由首次实质 Agent Event 按项目锚点自动创建或复用 Task；
+3. Agent 运行 `shendu task list --agent <name>` 查找未完工大楼；
+4. Agent 读取 `task context`，获取 Brief、Subtask、最新 Handoff、事件、决策、产物和租约；
+5. Agent 调用 `task claim` 获得默认 30 分钟的写租约；
+6. Agent 在神都之外完成工作；
+7. Agent 在关键阶段写 `checkpoint`，必要时发送 `heartbeat`；
+8. Agent 按需写 `decision`、登记 `artifact`、上传附件或显式导入会话转录；
+9. Agent 调用 `handoff` 写入已完成、未完成、失败尝试、风险和下一步，同时释放租约；
+10. 未完成时，下一位 Agent 领取同一任务并继续；
+11. 任务完成时，执行者在 `handoff` 释放租约后再次 `claim`，再调用 `complete` 结束任务；
+12. Web 优先通过 SSE 接收刷新信号，并在 250ms 防抖后重新拉取数据；SSE 不可用时由 10 秒轮询兜底。
 
 ## 6. 可靠性原则
 
 - **主动写入**：Agent 负责在关键节点写入事实，神都不自动读取聊天窗口；
+- **统一入口**：用户只执行 `shendu attach --auto`，接入级别由可验证的 hooks、MCP、Shell 和进程包装能力决定，不由品牌名推断；
+- **诚实降级**：MCP 工具存在不等于 Agent 会自动调用，MCP 注册成功也不等于神都自动监听或捕获完整会话；
 - **追加历史**：关键写操作产生 Event，不静默覆盖历史；
 - **幂等重试**：支持 `Idempotency-Key`，相同请求重放不会重复创建业务结果；
 - **短期租约**：同一任务默认只有一个有效写租约，租约过期后可被其他 Agent 接管；
@@ -104,6 +107,9 @@
 ## 8. 当前可用能力
 
 - 默认 Workspace 与 `神都 v1.0` 种子任务；
+- 统一 Agent 接入 `attach --auto`、能力诊断 `doctor` 和 B 级进程包装器 `shendu run`；
+- 标准 Agent Event、幂等事件写入、ProjectLink 和 AgentSession；
+- Hermes A 级生命周期 hooks Adapter；Codex C 级 stdio MCP 自动注册；Generic/DeepSeek/WorkBuddy 默认 B 级包装路径；
 - Task 创建和查询；
 - Agent connect 与 Token 哈希存储；
 - Claim、Heartbeat、Checkpoint、Handoff、Release、Complete；
@@ -125,7 +131,7 @@
 - 多设备同步；
 - VPS、公网域名和远程访问；
 - 自动捕获完整 Agent 会话；
-- hooks、日志导入和自动会话导入；
+- 日志导入和自动会话导入；
 - 自动启动或调度 Agent；
 - 细粒度权限 scopes 管理界面和 Token 撤销 UI。
 

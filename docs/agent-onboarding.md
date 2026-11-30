@@ -2,26 +2,46 @@
 
 ## 1. 接入模型
 
-本地版同时提供三条接入路径：
+本地版把「用户操作」和「宿主能力」分开：
 
 ```text
-Agent Shell ──> shendu CLI ──┐
-MCP Client ──> stdio MCP ───┼──> 127.0.0.1:8787 ──> SQLite + 本机文件
-自定义 Agent ──> REST/SDK ───┘
+用户统一动作
+    │
+    ▼
+shendu attach --auto
+    │
+    ├─ 探测当前 Agent 的可验证能力
+    ├─ 自动选择 A / B / C
+    ├─ 安装安全的 Adapter，或输出降级路径
+    └─ 通过标准 Agent Event 验证写入链路
 ```
 
-- **CLI-first**：只有 Shell 能力的 Agent 也能接入；
-- **stdio MCP**：原生支持 MCP 的 Agent 可直接使用 13 个工具；
-- **REST/OpenAPI/Go SDK**：供自定义 Agent 使用。
+所有 Agent 最终都汇入同一套任务语义和事件合同：
 
-MCP 不会自动捕获会话。Agent 仍必须主动调用工具写入任务状态和交接包。
+```text
+CLI / MCP / REST / hook / process wrapper
+                    │
+                    ▼
+          标准 Agent Event
+                    │
+                    ▼
+       Task / Execution / Event 核心
+```
+
+- **Task = 大楼**：一个持续性的项目或工作流；
+- **Subtask = 楼层**：项目中的一个子任务；
+- **Execution = 房间/施工记录**：一次 Agent 执行或会话；
+- **Event = 施工日志**：追加写入的状态和关键动作。
+
+MCP、CLI 和 REST 是主动写入接口，不会读取或抓取 Agent 的聊天记录。完整会话正文只有用户显式导入转录时才会保存。
 
 ## 2. 前置条件
 
 - macOS、Windows 或 Linux；
 - 已获得对应平台的 `shendu` 可执行文件；
 - Agent 与神都运行在同一台机器；
-- 默认端口 `8787` 未被占用。
+- 默认端口 `8787` 未被占用；
+- 从源码构建时使用 Go 1.24+、Node.js 22+ 和 pnpm。
 
 从源码构建：
 
@@ -31,45 +51,160 @@ make build
 
 构建产物为 `./bin/shendu`。该命令会先构建 Web UI，再把页面资源嵌入 Go 二进制。
 
-## 3. 一键接入
+本地开源版只允许 `127.0.0.1` 或其他 loopback 地址，不提供 VPS、公网域名、远程自托管或多设备同步。
 
-在目标 Agent 可调用的 Shell 中运行：
+## 3. 统一接入：`attach --auto`
 
-```bash
-./bin/shendu connect --agent codex --kind codex
-```
-
-`connect` 会完成以下动作：
-
-1. 检查目标地址（默认 `http://127.0.0.1:8787`）；
-2. 如果本地服务未启动，按目标地址的 loopback 主机和端口启动当前二进制的 `serve` 子命令；
-3. 首次运行时自动创建权限为 `0700` 的配置目录和日志文件；
-4. 向仅允许 loopback 的本机接口申请 Agent Token；
-5. 把 Token 和工作区地址保存到本机配置目录；
-6. 输出一段可直接粘贴给 Agent 的神都施工提示词，并使用当前二进制的绝对路径。
-
-常见 Agent 名称：
+在目标 Agent 可调用的 Shell 中，先执行只读预览：
 
 ```bash
-./bin/shendu connect --agent codex --kind codex
-./bin/shendu connect --agent hermes --kind hermes
-./bin/shendu connect --agent deepseek --kind deepseek-harness
-./bin/shendu connect --agent workbuddy --kind workbuddy
-./bin/shendu connect --agent generic --kind shell
+/absolute/path/to/shendu attach --auto --dry-run
 ```
 
-如果服务由用户自己管理：
+确认后执行：
 
 ```bash
-./bin/shendu serve
-./bin/shendu connect --agent codex --kind codex --no-start
+/absolute/path/to/shendu attach --auto
 ```
 
-## 4. stdio MCP 配置
+机器可读报告：
 
-先完成对应 Agent 的 `connect`，再把绝对二进制路径和 Agent 名写入 MCP 客户端配置。
+```bash
+/absolute/path/to/shendu attach --auto --dry-run --json
+```
 
-通用结构：
+`attach --auto` 会：
+
+1. 识别当前 Agent；如果环境信号不足，可用 `--agent NAME` 修正；
+2. 解析项目锚点；
+3. 检查本地服务，必要时按目标 loopback 地址自动启动；
+4. 首次运行时创建配置目录和 Agent 凭证；
+5. 探测可验证的 hooks、MCP、Shell 和进程包装能力；
+6. 自动选择当前最高可靠的 A/B/C 级别；
+7. 通过标准事件入口写入一个 `session.started` 测试事件，验证认证和写路径；
+8. 安装 Adapter，或输出准确的降级说明。
+
+安全边界：
+
+- `--dry-run` 不写配置、不申请凭证、不发送真实业务事件；
+- 服务不可达、凭证无效或事件写路径失败时，不留下指向黑洞的 Agent 配置；
+- 安装是最后一步，测试失败不会先修改 Agent 配置；
+- 测试事件使用 `session.started`，只建立会话记录，不创建建筑或房间。
+
+`connect` 仍然保留为底层凭证命令，适合手动管理 MCP 配置或排查问题；普通使用不需要先执行 `connect`。
+
+## 4. A/B/C 能力分级
+
+| 级别 | 能力 | 记录方式 | 当前状态 |
+|---|---|---|---|
+| A | 原生生命周期 hooks | Adapter 解析 hooks 并转换为标准事件 | Hermes 已验证 |
+| B | 进程包装器 | `shendu run --agent NAME --name DISPLAY -- <command>` | Generic、DeepSeek、WorkBuddy 默认路径 |
+| C | MCP、CLI、REST 主动上报 | Agent 主动调用 `agent_event` 或任务工具 | Codex 当前严格为 C |
+
+选择原则：
+
+1. 有已验证原生 hooks 时优先 A；
+2. 没有 hooks 但有真实可验证 MCP 能力时使用 C；
+3. 其余可靠能力使用 B；
+4. 没有 Shell、包装器、工具接口或日志的 Agent 无法被实时捕获，只能由用户或 Agent 主动调用 C 级接口。
+
+品牌名称只用于选择 Adapter，不能证明能力可用。例如：
+
+- 找到 `hermes` 可执行文件或 Hermes 运行环境，才可能判断 A；
+- Codex 必须通过 `codex mcp --help` 等真实命令探测确认 MCP 管理能力，才会自动注册；
+- 未知宿主即使看起来支持 MCP，也只输出配置指引，不会擅自修改未知配置；
+- Generic/DeepSeek/WorkBuddy 默认保持 B，只有真实可验证的 MCP 信号才允许升为 C。
+
+### Hermes hooks
+
+当前安装的生命周期 hook：
+
+```text
+on_session_start -> session.started
+pre_llm_call      -> turn.started
+post_llm_call     -> turn.completed
+```
+
+不安装 `on_session_end`，因为 Hermes 当前版本的结束 hook 时机不可靠，可能被每个工作轮次触发。Hermes 配置更新会：
+
+- 保留未知 YAML 字段和用户 hooks；
+- 只更新由神都管理的命令；
+- 在首次真实修改前备份配置；
+- 重复执行保持幂等。
+
+首次使用 hooks 时，需要按 Hermes 的安全机制接受 hooks，例如：
+
+```bash
+hermes --accept-hooks chat
+```
+
+或设置 `HERMES_ACCEPT_HOOKS=1`。具体以当前 Hermes 版本的提示为准。
+
+### Codex MCP
+
+当探测到真实的 MCP 管理命令时，`attach --auto` 会执行等价于以下命令的注册：
+
+```bash
+codex mcp add shendu -- /absolute/path/to/shendu mcp --agent codex
+```
+
+注册后必须新建 Codex 会话，旧会话不会热加载 MCP Server。
+
+**重要：MCP 注册成功不等于自动同步。** Codex 仍必须实际调用 `agent_event`、`task_checkpoint`、`task_handoff` 等工具；神都不会读取或抓取 Codex 的聊天记录。
+
+### B 级进程包装器
+
+没有可安全安装的原生接口时，可以显式包装 Agent 进程：
+
+```bash
+/absolute/path/to/shendu run \
+  --agent generic \
+  --name "我的 Agent 会话" \
+  -- <agent-command>
+```
+
+包装器会记录：
+
+- `session.started`；
+- 进程启动对应的 `turn.started`；
+- 正常或异常退出对应的 `turn.completed`；
+- 包装进程结束对应的 `session.ended`。
+
+这只记录进程生命周期，不记录 Agent 的完整对话内容。
+
+### C 级主动接口
+
+支持 CLI、MCP 或 REST 的 Agent 可以使用：
+
+- CLI 任务工具；
+- stdio MCP 的 14 个工具；
+- `POST /api/v1/agent-events`；
+- REST 任务写入接口。
+
+## 5. 可以直接交给 Agent 的提示词
+
+把绝对路径替换为你机器上的实际路径，然后将下面内容交给 Agent：
+
+```text
+你是神都项目中的执行 Agent。
+
+第一步：在当前项目中运行
+/absolute/path/to/shendu attach --auto
+
+第二步：阅读 attach 输出的能力报告，按报告完成首次授权；不要自行选择 A/B/C。
+
+第三步：开始任务前运行
+/absolute/path/to/shendu task list --agent <agent-name>
+
+第四步：读取 task context，领取租约，在关键阶段写 checkpoint，结束前写 handoff。
+不要伪造未完成的工作，也不要把 Token、密钥或完整私有思维链写入神都。
+```
+
+`attach --auto` 会自动判断当前宿主的最高可靠接入级别，不需要用户手工安装不同 Agent 的插件。
+
+## 6. stdio MCP 配置
+
+`attach --auto` 会自动处理它能够安全识别的宿主。对于未知的 MCP 客户端，使用标准配置：
 
 ```json
 {
@@ -95,29 +230,17 @@ Windows 使用 `shendu.exe` 的绝对路径，例如：
 }
 ```
 
-不同 MCP 客户端的配置文件位置和字段名可能不同，但核心就是启动：
+不同 MCP 客户端的配置位置和字段可能不同，但核心都是启动：
 
 ```text
-<shendu 绝对路径> mcp --agent <已 connect 的 Agent 名>
+<shendu 绝对路径> mcp --agent <已接入的 Agent 名>
 ```
 
-### Codex 注册示例
-
-```bash
-codex mcp add shendu -- /absolute/path/to/shendu mcp --agent codex
-codex mcp list
-```
-
-注册成功后，Codex 的新会话会获得 13 个 `task_*` / `subtask_*` / `decision_*` 等工具。正在运行的旧会话不会热加载新 MCP Server，需要新建会话。
-
-MCP 只提供工具，不等于自动记录。Agent 仍必须被提示词、项目 `AGENTS.md` 或宿主 hooks 明确要求调用 `task_context`、`task_claim`、`task_checkpoint` 和 `task_handoff`。神都不会读取或抓取 Codex 的聊天记录。
-
-## 5. MCP 工具
-
-当前提供 13 个工具：
+当前 MCP 工具：
 
 | 工具 | 作用 |
 |---|---|
+| `agent_event` | 写入标准 Agent 生命周期事件 |
 | `task_list` | 列出任务大楼 |
 | `task_context` | 读取任务、楼层、决策、产物、执行、交接和租约上下文 |
 | `task_create` | 创建任务，可带初始楼层和依赖 |
@@ -132,9 +255,51 @@ MCP 只提供工具，不等于自动记录。Agent 仍必须被提示词、项�
 | `transcript_import` | 显式导入 JSON/JSONL 会话转录 |
 | `attachment_upload` | 上传 Base64 编码的附件 |
 
-Heartbeat、事件订阅和备份恢复通过 CLI 或 REST 使用。
+## 7. Agent Event 合同与自动建楼
 
-## 6. 凭证位置与权限
+标准事件类型：
+
+```text
+session.started
+turn.started
+turn.completed
+session.ended
+checkpoint.recorded
+subtask.created
+subtask.updated
+decision.recorded
+artifact.registered
+handoff.created
+```
+
+关键语义：
+
+- `session.started` 只建立 AgentSession，不创建大楼、不创建房间；
+- 第一次实质 `turn.started` 才创建或复用 Task，并创建 Execution；
+- 同一项目的新 session 复用 Task、新建房间；
+- 恢复已经结束的外部 session 时复用原房间；
+- `turn.completed` 只保存有限长度摘要，不保存完整对话；
+- `session.ended` 只关闭已有房间，不创建建筑；
+- 同一事件重放由幂等键去重，不重复创建 Task、Execution 或 Event；
+- 不同主机通过 `host_id` 隔离同类外部 session ID。
+
+项目锚点优先级：
+
+1. 向上查找 `.shendu/project.json`；
+2. Git 仓库根目录和 canonical origin；
+3. 显式 `project_key`；
+4. cwd 本地路径。
+
+已有 Task 可以使用：
+
+```bash
+/absolute/path/to/shendu project link --task-id <task-id>
+/absolute/path/to/shendu project links
+```
+
+绑定任务和项目锚点，避免同一项目因为不同会话重复建楼。
+
+## 8. 凭证位置与权限
 
 凭证目录权限为 `0700`，凭证文件权限为 `0600`。
 
@@ -146,21 +311,11 @@ Heartbeat、事件订阅和备份恢复通过 CLI 或 REST 使用。
 | Windows | `%AppData%\shendu\agents\<agent>.json` |
 | Linux | `~/.config/shendu/agents/<agent>.json` |
 
-数据库默认位于同一配置目录：
+数据库、日志和文件目录：
 
 ```text
 <配置目录>/shendu.db
-```
-
-自动启动日志：
-
-```text
 <配置目录>/shendu.log
-```
-
-附件、转录和备份：
-
-```text
 <配置目录>/attachments/
 <配置目录>/transcripts/
 <配置目录>/backups/
@@ -179,7 +334,7 @@ export SHENDU_TOKEN=sd_xxx
 
 不要把 Token 粘贴到 Agent 提示词、代码仓库或长期保留的 shell 历史中。正常使用时由 CLI 或 MCP 进程自动读取凭证文件。
 
-## 7. Agent 常用命令
+## 9. Agent 常用命令
 
 ```bash
 # 查看未完工大楼
@@ -245,7 +400,7 @@ shendu task context --agent codex <task-id>
 shendu task context <task-id> --agent codex
 ```
 
-## 8. 推荐给 Agent 的工作约束
+## 10. 推荐给 Agent 的工作约束
 
 - 开始前必须读取 `task context`；
 - 不要只依据当前聊天记录继续工作；
@@ -257,7 +412,7 @@ shendu task context <task-id> --agent codex
 - 绝不伪造未实际完成的工作；
 - 不把 API Key、密码、Cookie、私钥写入任务或交接。
 
-## 9. REST 接入
+## 11. REST 接入与 OpenAPI
 
 本地 REST 基础地址：
 
@@ -301,6 +456,9 @@ GET   /api/v1/workspace/export
 POST  /api/v1/workspace/import
 POST  /api/v1/agents/connect
 GET   /api/v1/agents/me
+POST  /api/v1/agent-events
+POST  /api/v1/project-links
+GET   /api/v1/project-links
 ```
 
 Agent 写操作使用：
@@ -318,9 +476,9 @@ Content-Type: application/json
 - 转录支持 JSON 和 JSONL；
 - 不自动抓取任何 Agent 会话。
 
-所有接口只通过 loopback 暴露。`agents/connect` 还额外校验请求来源必须是 loopback。
+除本机回环上的读取和 `agents/connect` 外，远程访问必须携带 Agent Bearer Token。本地版不会监听公网地址。
 
-## 10. 事件订阅
+## 12. 事件订阅与备份
 
 ```bash
 shendu events watch --agent codex
@@ -335,8 +493,6 @@ GET /api/v1/events/stream?after=<cursor>
 
 Web UI 收到事件后使用 250ms 防抖刷新；SSE 不可用时回退到 10 秒轮询。
 
-## 11. Workspace 迁移与备份
-
 ```bash
 shendu workspace export --output shendu-workspace.json
 shendu workspace import shendu-workspace.json
@@ -345,16 +501,17 @@ shendu workspace restore <backup.db> --yes
 shendu workspace prune --keep 7
 ```
 
-Workspace JSON 包含结构化任务数据和 Artifact 元数据，但不包含附件、转录二进制、Token 或 Lease。
+Workspace JSON 包含结构化任务数据、ProjectLink、AgentSession、AgentEvent 和 Artifact 元数据，但不包含附件、转录二进制、Token 或 Lease。
 
 SQLite 备份同样不包含 `attachments/` 和 `transcripts/`；必须另行备份这两个目录。
 
-## 12. 当前限制
+## 13. 当前限制
 
 - 只支持同机 Agent；
-- 不提供 VPS、公网域名或远程访问；
+- 本地版不提供 VPS、公网域名、反向代理或远程访问；
 - 不提供用户账号、多用户和多设备同步；
-- 不自动捕获完整会话；
-- hooks、日志导入和自动会话导入尚未实现；
+- 不自动捕获完整 Agent 会话；
+- Hermes hooks 有实现的 Adapter，但日志导入和自动转录导入仍未实现；
+- Codex MCP 只提供主动工具，不能替代 Agent 对工具的实际调用；
 - 本地 Owner 读接口和导入接口依赖“本机可信”安全模型；
 - Token 撤销与轮换 UI、细粒度 scopes 尚未实现。

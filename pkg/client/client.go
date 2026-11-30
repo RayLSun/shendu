@@ -52,6 +52,37 @@ func (c *Client) ListTasks(ctx context.Context) ([]model.Task, error) {
 	return response.Tasks, nil
 }
 
+func (c *Client) Me(ctx context.Context) (model.Agent, error) {
+	var result model.Agent
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/agents/me", nil, &result)
+	return result, err
+}
+
+func (c *Client) SendAgentEvent(ctx context.Context, event model.AgentEvent) (model.AgentEventResult, error) {
+	var result model.AgentEventResult
+	err := c.doJSONWithIdempotency(ctx, http.MethodPost, "/api/v1/agent-events", event.IdempotencyKey, event, &result)
+	return result, err
+}
+
+func (c *Client) LinkProject(ctx context.Context, request model.ProjectLinkRequest) (model.ProjectLink, error) {
+	var result model.ProjectLink
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/project-links", request, &result)
+	return result, err
+}
+
+func (c *Client) ListProjectLinks(ctx context.Context) ([]model.ProjectLink, error) {
+	var response struct {
+		ProjectLinks []model.ProjectLink `json:"project_links"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/project-links", nil, &response); err != nil {
+		return nil, err
+	}
+	if response.ProjectLinks == nil {
+		response.ProjectLinks = []model.ProjectLink{}
+	}
+	return response.ProjectLinks, nil
+}
+
 func (c *Client) CreateTask(ctx context.Context, request model.CreateTaskRequest) (model.Task, error) {
 	var task model.Task
 	err := c.doJSON(ctx, http.MethodPost, "/api/v1/tasks", request, &task)
@@ -350,6 +381,14 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body io.Re
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, body any, result any) error {
+	idempotencyKey := ""
+	if method == http.MethodPost || method == http.MethodPatch || method == http.MethodPut {
+		idempotencyKey = model.NewID()
+	}
+	return c.doJSONWithIdempotency(ctx, method, path, idempotencyKey, body, result)
+}
+
+func (c *Client) doJSONWithIdempotency(ctx context.Context, method, path, idempotencyKey string, body any, result any) error {
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -365,8 +404,8 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body any, resu
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
-	if method == http.MethodPost || method == http.MethodPatch || method == http.MethodPut {
-		request.Header.Set("Idempotency-Key", model.NewID())
+	if idempotencyKey != "" {
+		request.Header.Set("Idempotency-Key", idempotencyKey)
 	}
 	response, err := c.send(request)
 	if err != nil {

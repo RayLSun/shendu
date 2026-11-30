@@ -387,6 +387,65 @@ paths:
       summary: 获取当前 token 对应的 Agent
       responses:
         '200': {description: Agent}
+  /api/v1/agent-events:
+    post:
+      summary: 写入统一的 Agent 生命周期事件
+      description: |
+        需要 Agent Bearer Token。事件由 Agent 主动上报；神都不抓取 Agent
+        会话。`session.started` 只建立会话记录，不创建建筑或房间。
+        `session.ended` 只结束已有房间，不创建建筑。
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AgentEvent'}
+      responses:
+        '202':
+          description: 事件已接受；幂等重放返回 replay=true
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AgentEventResult'}
+        '401': {description: 缺少或无效的 Agent Token}
+        '409': {description: 事件冲突}
+  /api/v1/project-links:
+    get:
+      security: []
+      summary: 列出项目锚点与任务建筑的关联
+      description: 本机回环地址可匿名读取；远程访问必须使用 Agent Bearer Token。
+      responses:
+        '200':
+          description: 项目关联列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  project_links:
+                    type: array
+                    items: {$ref: '#/components/schemas/ProjectLink'}
+    post:
+      security: []
+      summary: 将稳定项目锚点关联到任务建筑
+      description: |
+        本机回环地址可匿名写入；远程访问必须使用 Agent Bearer Token。
+        相同 project_key 指向不同 task_id 时返回 409。
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ProjectLinkRequest'}
+      responses:
+        '201':
+          description: 已关联或返回同 key 的既有结果
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProjectLink'}
+        '401': {description: 远程匿名访问被拒绝}
+        '409': {description: 项目锚点已关联到其他任务}
 components:
   securitySchemes:
     bearerAuth:
@@ -634,6 +693,117 @@ components:
         workspace_id: {type: string}
         base_url: {type: string}
         guide: {type: string}
+    AgentEventSource:
+      type: object
+      required: [adapter, agent]
+      properties:
+        adapter: {type: string}
+        agent: {type: string}
+        agent_version: {type: string}
+        host_id: {type: string}
+        platform: {type: string}
+        capabilities: {type: array, items: {type: string}}
+    AgentEventWorkspace:
+      type: object
+      properties:
+        cwd: {type: string}
+        project_root: {type: string}
+        project_key: {type: string}
+        project_title: {type: string}
+    AgentEventSession:
+      type: object
+      required: [external_session_id]
+      properties:
+        external_session_id: {type: string}
+        external_turn_id: {type: string}
+    AgentEvent:
+      type: object
+      required: [event_type, session]
+      properties:
+        schema_version: {type: string, default: '1.0'}
+        event_id: {type: string}
+        idempotency_key: {type: string}
+        event_type:
+          type: string
+          enum:
+            - session.started
+            - turn.started
+            - turn.completed
+            - session.ended
+            - checkpoint.recorded
+            - subtask.created
+            - subtask.updated
+            - decision.recorded
+            - artifact.registered
+            - handoff.created
+        occurred_at: {type: string, format: date-time}
+        source: {$ref: '#/components/schemas/AgentEventSource'}
+        workspace: {$ref: '#/components/schemas/AgentEventWorkspace'}
+        session: {$ref: '#/components/schemas/AgentEventSession'}
+        payload: {type: object, additionalProperties: true}
+    AgentEventResult:
+      type: object
+      properties:
+        accepted: {type: boolean}
+        replay: {type: boolean}
+        event_id: {type: string}
+        task_id: {type: string}
+        execution_id: {type: string}
+        session_id: {type: string}
+        event_type: {type: string}
+    ProjectLink:
+      type: object
+      properties:
+        id: {type: string}
+        workspace_id: {type: string}
+        task_id: {type: string}
+        project_key: {type: string}
+        root_path: {type: string}
+        canonical_remote: {type: string}
+        title: {type: string}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    ProjectLinkRequest:
+      type: object
+      required: [project_key]
+      properties:
+        project_key: {type: string}
+        task_id: {type: string}
+        root_path: {type: string}
+        canonical_remote: {type: string}
+        title: {type: string}
+        summary: {type: string}
+        district: {type: string}
+        scale: {type: string}
+    AgentSession:
+      type: object
+      properties:
+        id: {type: string}
+        workspace_id: {type: string}
+        task_id: {type: string}
+        execution_id: {type: string}
+        agent_id: {type: string}
+        host_id: {type: string}
+        external_session_id: {type: string}
+        status: {type: string}
+        started_at: {type: string, format: date-time}
+        last_seen_at: {type: string, format: date-time}
+        ended_at: {type: string, format: date-time}
+    AgentEventRecord:
+      type: object
+      properties:
+        id: {type: string}
+        workspace_id: {type: string}
+        task_id: {type: string}
+        execution_id: {type: string}
+        agent_session_id: {type: string}
+        agent_id: {type: string}
+        event_type: {type: string}
+        idempotency_key: {type: string}
+        source: {$ref: '#/components/schemas/AgentEventSource'}
+        payload: {type: object, additionalProperties: true}
+        occurred_at: {type: string, format: date-time}
+        created_at: {type: string, format: date-time}
     City:
       type: object
       properties:
@@ -642,7 +812,7 @@ components:
         buffer: {type: number}
     ExportPackage:
       type: object
-      required: [format_version, workspace, tasks, subtasks, executions, events, decisions, artifacts, handoffs, dependencies]
+      required: [format_version, workspace, tasks, subtasks, executions, events, decisions, artifacts, handoffs, dependencies, project_links, agent_sessions, agent_events]
       properties:
         format_version: {type: integer}
         exported_at: {type: string, format: date-time}
@@ -656,3 +826,6 @@ components:
         artifacts: {type: array, items: {$ref: '#/components/schemas/Artifact'}}
         handoffs: {type: array, items: {$ref: '#/components/schemas/Handoff'}}
         dependencies: {type: array, items: {type: object}}
+        project_links: {type: array, items: {$ref: '#/components/schemas/ProjectLink'}}
+        agent_sessions: {type: array, items: {$ref: '#/components/schemas/AgentSession'}}
+        agent_events: {type: array, items: {$ref: '#/components/schemas/AgentEventRecord'}}

@@ -84,6 +84,50 @@ CREATE TABLE IF NOT EXISTS executions (
     created_at           TIMESTAMP NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS project_links (
+    id               TEXT PRIMARY KEY,
+    workspace_id     TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    task_id          TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    project_key      TEXT NOT NULL,
+    root_path        TEXT NOT NULL DEFAULT '',
+    canonical_remote TEXT NOT NULL DEFAULT '',
+    title            TEXT NOT NULL DEFAULT '',
+    created_at       TIMESTAMP NOT NULL,
+    updated_at       TIMESTAMP NOT NULL,
+    UNIQUE (workspace_id, project_key)
+);
+
+CREATE TABLE IF NOT EXISTS agent_sessions (
+    id                   TEXT PRIMARY KEY,
+    workspace_id         TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    task_id              TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+    execution_id         TEXT REFERENCES executions(id) ON DELETE SET NULL,
+    agent_id             TEXT NOT NULL REFERENCES agents(id) ON DELETE RESTRICT,
+    host_id              TEXT NOT NULL DEFAULT '',
+    external_session_id  TEXT NOT NULL,
+    status               TEXT NOT NULL,
+    started_at           TIMESTAMP NOT NULL,
+    last_seen_at         TIMESTAMP NOT NULL,
+    ended_at             TIMESTAMP,
+    UNIQUE (workspace_id, agent_id, host_id, external_session_id)
+);
+
+CREATE TABLE IF NOT EXISTS agent_events (
+    id                TEXT PRIMARY KEY,
+    workspace_id      TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    task_id           TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+    execution_id      TEXT REFERENCES executions(id) ON DELETE SET NULL,
+    agent_session_id  TEXT REFERENCES agent_sessions(id) ON DELETE SET NULL,
+    agent_id          TEXT NOT NULL REFERENCES agents(id) ON DELETE RESTRICT,
+    event_type        TEXT NOT NULL,
+    idempotency_key   TEXT NOT NULL,
+    source            TEXT NOT NULL DEFAULT '{}',
+    payload           TEXT NOT NULL DEFAULT '{}',
+    occurred_at       TIMESTAMP NOT NULL,
+    created_at        TIMESTAMP NOT NULL,
+    UNIQUE (workspace_id, idempotency_key)
+);
+
 CREATE TABLE IF NOT EXISTS leases (
     id           TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
@@ -157,6 +201,10 @@ CREATE INDEX IF NOT EXISTS idx_tasks_workspace_status ON tasks(workspace_id, sta
 CREATE INDEX IF NOT EXISTS idx_subtasks_task_order ON subtasks(task_id, sort_order);
 CREATE INDEX IF NOT EXISTS idx_executions_task_started ON executions(task_id, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_leases_task_status ON leases(task_id, status);
+CREATE INDEX IF NOT EXISTS idx_project_links_task ON project_links(task_id);
+CREATE INDEX IF NOT EXISTS idx_agent_sessions_task ON agent_sessions(task_id, last_seen_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_events_task_created ON agent_events(task_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_events_session ON agent_events(agent_session_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_events_task_created ON events(task_id, created_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_events_request_id
     ON events(workspace_id, request_id)

@@ -76,6 +76,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/workspace/import", s.handleImport)
 	mux.HandleFunc("POST /api/v1/agents/connect", s.handleConnect)
 	mux.HandleFunc("GET /api/v1/agents/me", s.handleMe)
+	mux.HandleFunc("POST /api/v1/agent-events", s.handleAgentEvent)
+	mux.HandleFunc("POST /api/v1/project-links", s.handleCreateProjectLink)
+	mux.HandleFunc("GET /api/v1/project-links", s.handleListProjectLinks)
 	mux.HandleFunc("/", s.handleStatic)
 	return mux
 }
@@ -603,6 +606,64 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		BaseURL:     s.baseURL,
 		Guide:       agentGuide(agent.Name, s.baseURL),
 	})
+}
+
+func (s *Server) handleAgentEvent(w http.ResponseWriter, r *http.Request) {
+	agent, err := s.requiredAgent(r)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	var event domain.AgentEvent
+	if err := decodeJSON(r, &event); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	if key := requestID(r); key != "" {
+		event.IdempotencyKey = key
+	}
+	result, err := s.store.ProcessAgentEvent(r.Context(), agent, event)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, result)
+}
+
+func (s *Server) handleCreateProjectLink(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.writeActor(w, r)
+	if !ok {
+		return
+	}
+	var req domain.ProjectLinkRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	link, err := s.store.LinkProject(r.Context(), actor, req, requestID(r))
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, link)
+}
+
+func (s *Server) handleListProjectLinks(w http.ResponseWriter, r *http.Request) {
+	agent, err := s.optionalAgent(r)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if agent.ID == "" && !isLoopbackRemote(r.RemoteAddr) {
+		writeStoreError(w, store.ErrUnauthorized)
+		return
+	}
+	links, err := s.store.ListProjectLinks(r.Context())
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"project_links": links})
 }
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {

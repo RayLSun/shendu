@@ -28,6 +28,17 @@ const (
 	ActorUser   = model.ActorUser
 	ActorAgent  = model.ActorAgent
 	ActorSystem = model.ActorSystem
+
+	AgentEventSessionStarted     = model.AgentEventSessionStarted
+	AgentEventTurnStarted        = model.AgentEventTurnStarted
+	AgentEventTurnCompleted      = model.AgentEventTurnCompleted
+	AgentEventSessionEnded       = model.AgentEventSessionEnded
+	AgentEventCheckpoint         = model.AgentEventCheckpoint
+	AgentEventSubtaskCreated     = model.AgentEventSubtaskCreated
+	AgentEventSubtaskUpdated     = model.AgentEventSubtaskUpdated
+	AgentEventDecisionRecorded   = model.AgentEventDecisionRecorded
+	AgentEventArtifactRegistered = model.AgentEventArtifactRegistered
+	AgentEventHandoffCreated     = model.AgentEventHandoffCreated
 )
 
 type Workspace = model.Workspace
@@ -59,4 +70,13 @@ type ExportPackage = model.ExportPackage
 type CityTask = model.CityTask
 type City = model.City
 type CityPalace = model.CityPalace
+type AgentEventSource = model.AgentEventSource
+type AgentEventWorkspace = model.AgentEventWorkspace
+type AgentEventSession = model.AgentEventSession
+type AgentEvent = model.AgentEvent
+type AgentEventResult = model.AgentEventResult
+type ProjectLink = model.ProjectLink
+type ProjectLinkRequest = model.ProjectLinkRequest
+type AgentSession = model.AgentSession
+type AgentEventRecord = model.AgentEventRecord
 type Actor = model.Actor

@@ -287,18 +287,21 @@ type StreamEvent struct {
 }
 
 type ExportPackage struct {
-	FormatVersion int              `json:"format_version"`
-	ExportedAt    time.Time        `json:"exported_at"`
-	Workspace     Workspace        `json:"workspace"`
-	Agents        []Agent          `json:"agents"`
-	Tasks         []Task           `json:"tasks"`
-	Subtasks      []Subtask        `json:"subtasks"`
-	Executions    []Execution      `json:"executions"`
-	Events        []Event          `json:"events"`
-	Decisions     []Decision       `json:"decisions"`
-	Artifacts     []Artifact       `json:"artifacts"`
-	Handoffs      []Handoff        `json:"handoffs"`
-	Dependencies  []TaskDependency `json:"dependencies"`
+	FormatVersion int                `json:"format_version"`
+	ExportedAt    time.Time          `json:"exported_at"`
+	Workspace     Workspace          `json:"workspace"`
+	Agents        []Agent            `json:"agents"`
+	Tasks         []Task             `json:"tasks"`
+	Subtasks      []Subtask          `json:"subtasks"`
+	Executions    []Execution        `json:"executions"`
+	Events        []Event            `json:"events"`
+	Decisions     []Decision         `json:"decisions"`
+	Artifacts     []Artifact         `json:"artifacts"`
+	Handoffs      []Handoff          `json:"handoffs"`
+	Dependencies  []TaskDependency   `json:"dependencies"`
+	ProjectLinks  []ProjectLink      `json:"project_links"`
+	AgentSessions []AgentSession     `json:"agent_sessions"`
+	AgentEvents   []AgentEventRecord `json:"agent_events"`
 }
 
 type CityTask struct {
@@ -332,6 +335,120 @@ type CityPalace struct {
 	Width  float64 `json:"width"`
 	Depth  float64 `json:"depth"`
 	Height float64 `json:"height"`
+}
+
+const (
+	AgentEventSessionStarted     = "session.started"
+	AgentEventTurnStarted        = "turn.started"
+	AgentEventTurnCompleted      = "turn.completed"
+	AgentEventSessionEnded       = "session.ended"
+	AgentEventCheckpoint         = "checkpoint.recorded"
+	AgentEventSubtaskCreated     = "subtask.created"
+	AgentEventSubtaskUpdated     = "subtask.updated"
+	AgentEventDecisionRecorded   = "decision.recorded"
+	AgentEventArtifactRegistered = "artifact.registered"
+	AgentEventHandoffCreated     = "handoff.created"
+)
+
+// AgentEventSource identifies the adapter and host that produced an event.
+type AgentEventSource struct {
+	Adapter      string   `json:"adapter"`
+	Agent        string   `json:"agent"`
+	AgentVersion string   `json:"agent_version,omitempty"`
+	HostID       string   `json:"host_id,omitempty"`
+	Platform     string   `json:"platform,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
+}
+
+type AgentEventWorkspace struct {
+	CWD          string `json:"cwd,omitempty"`
+	ProjectRoot  string `json:"project_root,omitempty"`
+	ProjectKey   string `json:"project_key,omitempty"`
+	ProjectTitle string `json:"project_title,omitempty"`
+}
+
+type AgentEventSession struct {
+	ExternalSessionID string `json:"external_session_id"`
+	ExternalTurnID    string `json:"external_turn_id,omitempty"`
+}
+
+// AgentEvent is the adapter-neutral event envelope written by an Agent.
+type AgentEvent struct {
+	SchemaVersion  string              `json:"schema_version"`
+	EventID        string              `json:"event_id"`
+	IdempotencyKey string              `json:"idempotency_key"`
+	EventType      string              `json:"event_type"`
+	OccurredAt     time.Time           `json:"occurred_at"`
+	Source         AgentEventSource    `json:"source"`
+	Workspace      AgentEventWorkspace `json:"workspace"`
+	Session        AgentEventSession   `json:"session"`
+	Payload        map[string]any      `json:"payload,omitempty"`
+}
+
+type AgentEventResult struct {
+	Accepted    bool   `json:"accepted"`
+	Replay      bool   `json:"replay"`
+	EventID     string `json:"event_id"`
+	TaskID      string `json:"task_id,omitempty"`
+	ExecutionID string `json:"execution_id,omitempty"`
+	SessionID   string `json:"session_id,omitempty"`
+	EventType   string `json:"event_type"`
+}
+
+// ProjectLink binds a stable workspace anchor to a Task/building.
+type ProjectLink struct {
+	ID              string    `json:"id"`
+	WorkspaceID     string    `json:"workspace_id"`
+	TaskID          string    `json:"task_id"`
+	ProjectKey      string    `json:"project_key"`
+	RootPath        string    `json:"root_path,omitempty"`
+	CanonicalRemote string    `json:"canonical_remote,omitempty"`
+	Title           string    `json:"title,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+type ProjectLinkRequest struct {
+	ProjectKey      string `json:"project_key"`
+	TaskID          string `json:"task_id,omitempty"`
+	RootPath        string `json:"root_path,omitempty"`
+	CanonicalRemote string `json:"canonical_remote,omitempty"`
+	Title           string `json:"title,omitempty"`
+	Summary         string `json:"summary,omitempty"`
+	District        string `json:"district,omitempty"`
+	Scale           string `json:"scale,omitempty"`
+}
+
+type AgentSession struct {
+	ID                string     `json:"id"`
+	WorkspaceID       string     `json:"workspace_id"`
+	TaskID            *string    `json:"task_id,omitempty"`
+	ExecutionID       *string    `json:"execution_id,omitempty"`
+	AgentID           string     `json:"agent_id"`
+	HostID            string     `json:"host_id"`
+	ExternalSessionID string     `json:"external_session_id"`
+	Status            string     `json:"status"`
+	StartedAt         time.Time  `json:"started_at"`
+	LastSeenAt        time.Time  `json:"last_seen_at"`
+	EndedAt           *time.Time `json:"ended_at,omitempty"`
+}
+
+// AgentEventRecord is the durable event-ledger representation used by Workspace
+// export/import. AgentEvent carries the wire envelope; this record additionally
+// records which local session and agent processed it.
+type AgentEventRecord struct {
+	ID             string           `json:"id"`
+	WorkspaceID    string           `json:"workspace_id"`
+	TaskID         *string          `json:"task_id,omitempty"`
+	ExecutionID    *string          `json:"execution_id,omitempty"`
+	AgentSessionID *string          `json:"agent_session_id,omitempty"`
+	AgentID        string           `json:"agent_id"`
+	EventType      string           `json:"event_type"`
+	IdempotencyKey string           `json:"idempotency_key"`
+	Source         AgentEventSource `json:"source"`
+	Payload        map[string]any   `json:"payload"`
+	OccurredAt     time.Time        `json:"occurred_at"`
+	CreatedAt      time.Time        `json:"created_at"`
 }
 
 type Actor struct {
