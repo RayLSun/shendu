@@ -319,6 +319,22 @@ hooks:
 	if len(installed.Hooks["pre_llm_call"]) != 1 || len(installed.Hooks["post_llm_call"]) != 1 {
 		t.Fatalf("managed turn hooks missing: %+v", installed.Hooks)
 	}
+	for hook, want := range map[string]string{
+		"on_session_start": "--event on_session_start",
+		"pre_llm_call":     "--event pre_llm_call",
+		"post_llm_call":    "--event post_llm_call",
+	} {
+		found := false
+		for _, command := range installed.Hooks[hook] {
+			if strings.Contains(command.Command, want) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("hook %s commands = %+v, want %q", hook, installed.Hooks[hook], want)
+		}
+	}
 	if len(installed.Hooks["on_session_end"]) != 1 || installed.Hooks["on_session_end"][0].Command != "user-session-end" {
 		t.Fatalf("user on_session_end hook was not preserved: %+v", installed.Hooks["on_session_end"])
 	}
@@ -480,4 +496,30 @@ func TestDoctorReportsVerifiedCapabilityEvidence(t *testing.T) {
 	if _, found := findEvidence(report.Detection, "shell"); !found {
 		t.Fatalf("doctor did not report shell capability: %+v", report.Detection.Evidence)
 	}
+}
+
+func TestInitNonDryGenericVerifiesWritePathAndStopsForIdentity(t *testing.T) {
+	environment := setupAttachTestEnvironment(t)
+	st, baseURL := newAttachTestServer(t, nil)
+
+	output, err := captureCLIStdout(t, func() error {
+		return runInit([]string{
+			"--auto", "--agent", "generic", "--kind", "generic",
+			"--url", baseURL, "--no-start", "--json", "--cwd", environment.projectDir,
+		})
+	})
+	if err != nil {
+		t.Fatalf("runInit: %v\n%s", err, output)
+	}
+	var report initReport
+	if err := json.Unmarshal([]byte(output), &report); err != nil {
+		t.Fatalf("decode init JSON: %v\n%s", err, output)
+	}
+	if report.Status != "identity_required" {
+		t.Fatalf("status = %q, want identity_required", report.Status)
+	}
+	if !report.ServerReachable || !report.Doctor.Authenticated || !report.Doctor.CredentialFound {
+		t.Fatalf("init did not verify write path: %+v", report.Doctor)
+	}
+	assertAttachTestCounts(t, st, 1, 1, 2, 0, 0)
 }

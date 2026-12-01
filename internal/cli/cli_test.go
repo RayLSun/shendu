@@ -16,6 +16,7 @@ import (
 	"github.com/RayLSun/shendu/internal/adapter"
 	"github.com/RayLSun/shendu/internal/api"
 	"github.com/RayLSun/shendu/internal/domain"
+	"github.com/RayLSun/shendu/internal/skill"
 	"github.com/RayLSun/shendu/internal/store"
 	"github.com/RayLSun/shendu/pkg/model"
 )
@@ -219,6 +220,128 @@ func TestAttachDryRunWritesNothing(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(configDir, "shendu.db")); !os.IsNotExist(err) {
 		t.Fatalf("dry-run created database: %v", err)
+	}
+}
+
+func TestInitDryRunGenericReturnsIdentityRequired(t *testing.T) {
+	configDir := filepath.Join(t.TempDir(), "config")
+	projectDir := t.TempDir()
+	t.Setenv("SHENDU_CONFIG_DIR", configDir)
+	t.Setenv("SHENDU_DB", filepath.Join(configDir, "shendu.db"))
+	t.Setenv("SHENDU_URL", "http://127.0.0.1:1")
+	t.Setenv("SHENDU_AGENT", "")
+	t.Setenv("PATH", t.TempDir())
+	for _, key := range []string{
+		"HERMES_HOME", "HERMES_SESSION_ID", "HERMES_PROFILE",
+		"CODEX_HOME", "CODEX_SESSION_ID", "CODEX_THREAD_ID",
+		"DEEPSEEK_HOME", "DEEPSEEK_SESSION_ID",
+		"WORKBUDDY_HOME", "WORKBUDDY_SESSION_ID",
+	} {
+		t.Setenv(key, "")
+	}
+
+	output, err := captureCLIStdout(t, func() error {
+		return runInit([]string{"--auto", "--agent", "generic", "--kind", "generic", "--dry-run", "--cwd", projectDir, "--json"})
+	})
+	if err != nil {
+		t.Fatalf("runInit dry-run: %v", err)
+	}
+	var report initReport
+	if err := json.Unmarshal([]byte(output), &report); err != nil {
+		t.Fatalf("decode init report: %v\n%s", err, output)
+	}
+	if report.Status != "identity_required" {
+		t.Fatalf("status = %q, want identity_required; report=%+v", report.Status, report)
+	}
+	if report.Detection.AgentName != "generic" || report.Detection.Level != adapter.LevelB {
+		t.Fatalf("unexpected detection: %+v", report.Detection)
+	}
+	if _, err := os.Stat(configDir); !os.IsNotExist(err) {
+		t.Fatalf("dry-run wrote config directory: %v", err)
+	}
+}
+
+func TestSkillInstallDryRunWritesNothing(t *testing.T) {
+	targetDir := filepath.Join(t.TempDir(), "skills", "shendu-init")
+	output, err := captureCLIStdout(t, func() error {
+		return runSkill([]string{"install", "--agent", "codex", "--target-dir", targetDir, "--dry-run", "--json"})
+	})
+	if err != nil {
+		t.Fatalf("runSkill install dry-run: %v", err)
+	}
+	var result skill.InstallResult
+	if err := json.Unmarshal([]byte(output), &result); err != nil {
+		t.Fatalf("decode skill install result: %v\n%s", err, output)
+	}
+	if !result.DryRun || !result.Changed || result.Path != filepath.Join(targetDir, "SKILL.md") {
+		t.Fatalf("unexpected skill install result: %+v", result)
+	}
+	if _, err := os.Stat(result.Path); !os.IsNotExist(err) {
+		t.Fatalf("dry-run wrote skill file: %v", err)
+	}
+}
+
+func TestInitStatusStateMachine(t *testing.T) {
+	tests := []struct {
+		name   string
+		report attachReport
+		want   string
+	}{
+		{
+			name: "generic shell stops for identity",
+			report: attachReport{Detection: adapter.Detection{
+				AgentName: "generic", Kind: "generic", Level: adapter.LevelB, Adapter: "process-wrapper",
+			}},
+			want: "identity_required",
+		},
+		{
+			name: "deepseek process wrapper",
+			report: attachReport{Detection: adapter.Detection{
+				AgentName: "deepseek", Kind: "deepseek", Level: adapter.LevelB, Adapter: "process-wrapper",
+			}},
+			want: "wrapped_process_required",
+		},
+		{
+			name: "codex mcp manual",
+			report: attachReport{Detection: adapter.Detection{
+				AgentName: "codex", Kind: "codex", Level: adapter.LevelC, Adapter: "codex-mcp",
+			}},
+			want: "manual_mcp_required",
+		},
+		{
+			name: "codex hooks need trust",
+			report: attachReport{Detection: adapter.Detection{
+				AgentName: "codex", Kind: "codex", Level: adapter.LevelA, Adapter: "codex-hooks",
+				Evidence: []adapter.Evidence{{Capability: "hooks_trust", Available: false}},
+			}},
+			want: "trust_required",
+		},
+		{
+			name: "codex hooks changed need restart",
+			report: attachReport{
+				Detection: adapter.Detection{
+					AgentName: "codex", Kind: "codex", Level: adapter.LevelA, Adapter: "codex-hooks",
+					Evidence: []adapter.Evidence{{Capability: "hooks_trust", Available: true}},
+				},
+				Install: &adapter.InstallResult{Changed: true},
+			},
+			want: "restart_required",
+		},
+		{
+			name: "codex hooks ready",
+			report: attachReport{Detection: adapter.Detection{
+				AgentName: "codex", Kind: "codex", Level: adapter.LevelA, Adapter: "codex-hooks",
+				Evidence: []adapter.Evidence{{Capability: "hooks_trust", Available: true}},
+			}},
+			want: "ready",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := initStatus(test.report); got != test.want {
+				t.Fatalf("initStatus() = %q, want %q", got, test.want)
+			}
+		})
 	}
 }
 

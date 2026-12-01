@@ -1,4 +1,4 @@
-import type { City, Handoff, TaskContext } from '../types'
+import type { City, Handoff, OnboardingInfo, TaskContext } from '../types'
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init)
@@ -17,6 +17,10 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 
 export function getCity(): Promise<City> {
   return request<City>('/api/v1/city')
+}
+
+export function getOnboardingInfo(): Promise<OnboardingInfo> {
+  return request<OnboardingInfo>('/api/v1/onboarding')
 }
 
 function arrayOrEmpty<T>(value: T[] | null | undefined): T[] {

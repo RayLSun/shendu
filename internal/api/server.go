@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RayLSun/shendu/internal/adapter"
 	"github.com/RayLSun/shendu/internal/city"
 	"github.com/RayLSun/shendu/internal/domain"
 	"github.com/RayLSun/shendu/internal/store"
@@ -29,6 +30,8 @@ import (
 
 //go:embed openapi.yaml
 var openAPISpec []byte
+
+const localVersion = "0.1.0-local"
 
 // eventHeartbeatInterval is a variable so tests can verify the SSE heartbeat
 // without making the normal test suite wait for the production 15s cadence.
@@ -51,6 +54,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /openapi.yaml", s.handleOpenAPI)
+	mux.HandleFunc("GET /api/v1/onboarding", s.handleOnboarding)
 	mux.HandleFunc("GET /api/v1/tasks", s.handleListTasks)
 	mux.HandleFunc("POST /api/v1/tasks", s.handleCreateTask)
 	mux.HandleFunc("GET /api/v1/tasks/{task_id}", s.handleGetTask)
@@ -87,10 +91,40 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,
 		"service":    "shendu",
-		"version":    "0.1.0-local",
+		"version":    localVersion,
 		"time":       time.Now().UTC(),
 		"workspace":  s.store.WorkspaceID(),
 		"local_only": true,
+	})
+}
+
+type onboardingInfo struct {
+	Executable string `json:"executable"`
+	Command    string `json:"command"`
+	BaseURL    string `json:"base_url"`
+	Version    string `json:"version"`
+}
+
+func (s *Server) handleOnboarding(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRemote(r.RemoteAddr) {
+		writeError(w, http.StatusForbidden, "loopback_only", "agent onboarding is only available on the local machine")
+		return
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "executable_error", err.Error())
+		return
+	}
+	command, err := adapter.ShellQuote(executable)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "executable_error", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, onboardingInfo{
+		Executable: executable,
+		Command:    command,
+		BaseURL:    s.baseURL,
+		Version:    localVersion,
 	})
 }
 

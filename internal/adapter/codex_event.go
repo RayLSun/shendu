@@ -90,11 +90,11 @@ func TranslateCodexHook(eventName string, input CodexHookInput, anchor ProjectAn
 	}
 	switch eventType {
 	case model.AgentEventTurnStarted:
-		if summary := summarizeCodexHookText(input.Prompt); summary != "" {
+		if summary := summarizeHookText(input.Prompt); summary != "" {
 			payload["summary"] = summary
 		}
 	case model.AgentEventTurnCompleted:
-		if summary := summarizeCodexHookText(input.LastAssistantMessage); summary != "" {
+		if summary := summarizeHookText(input.LastAssistantMessage); summary != "" {
 			payload["summary"] = summary
 		}
 	}
@@ -133,17 +133,4 @@ func stableCodexTurnID(sessionID, turnID string) string {
 	}
 	sum := sha256.Sum256([]byte(strings.TrimSpace(sessionID)))
 	return "turn-" + hex.EncodeToString(sum[:12])
-}
-
-func summarizeCodexHookText(value string) string {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return ""
-	}
-	const limit = 2000
-	runes := []rune(value)
-	if len(runes) <= limit {
-		return value
-	}
-	return string(runes[:limit]) + "…"
 }

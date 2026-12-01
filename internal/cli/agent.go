@@ -14,6 +14,7 @@ import (
 
 	"github.com/RayLSun/shendu/internal/adapter"
 	"github.com/RayLSun/shendu/internal/domain"
+	skillsvc "github.com/RayLSun/shendu/internal/skill"
 	sdclient "github.com/RayLSun/shendu/pkg/client"
 	"github.com/RayLSun/shendu/pkg/model"
 )
@@ -22,6 +23,7 @@ type attachReport struct {
 	DryRun          bool                     `json:"dry_run"`
 	Project         adapter.ProjectAnchor    `json:"project"`
 	Detection       adapter.Detection        `json:"detection"`
+	BaseURL         string                   `json:"base_url,omitempty"`
 	ServerReachable bool                     `json:"server_reachable"`
 	ConnectedNow    bool                     `json:"connected_now"`
 	CredentialPath  string                   `json:"credential_path,omitempty"`
@@ -32,6 +34,22 @@ type attachReport struct {
 }
 
 func runAttach(args []string) error {
+	report, asJSON, err := performAttach(args)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return printJSON(report)
+	}
+	printAttachReport(report)
+	return nil
+}
+
+func performAttach(args []string) (attachReport, bool, error) {
+	return performAttachCommand("attach", args)
+}
+
+func performAttachCommand(commandName string, args []string) (attachReport, bool, error) {
 	fs := flag.NewFlagSet("attach", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	auto := fs.Bool("auto", false, "automatically detect and install the best available adapter")
@@ -44,23 +62,23 @@ func runAttach(args []string) error {
 	noStart := fs.Bool("no-start", false, "do not auto-start a local server")
 	asJSON := fs.Bool("json", false, "print a machine-readable report")
 	if err := parseFlags(fs, args); err != nil {
-		return err
+		return attachReport{}, false, err
 	}
 	if !*auto {
-		return errors.New("attach currently requires --auto")
+		return attachReport{}, false, fmt.Errorf("%s currently requires --auto", commandName)
 	}
 	if fs.NArg() != 0 {
-		return errors.New("usage: shendu attach --auto [--agent NAME] [--kind KIND] [--dry-run] [--json]")
+		return attachReport{}, false, fmt.Errorf("usage: shendu %s --auto [--agent NAME] [--kind KIND] [--dry-run] [--json]", commandName)
 	}
 
 	agentName := resolveAgentName(*agentNameFlag)
 	if err := adapter.ValidateAgentName(agentName); err != nil {
-		return err
+		return attachReport{}, false, err
 	}
 	kind := adapter.NormalizeKind(*kindFlag, agentName)
 	anchor, err := adapter.ResolveProject(*cwd, *projectKey, "")
 	if err != nil {
-		return fmt.Errorf("resolve project anchor: %w", err)
+		return attachReport{}, false, fmt.Errorf("resolve project anchor: %w", err)
 	}
 	detection := adapter.Detect(agentName, kind)
 	*baseURL = strings.TrimRight(*baseURL, "/")
@@ -71,6 +89,7 @@ func runAttach(args []string) error {
 		DryRun:          *dryRun,
 		Project:         anchor,
 		Detection:       detection,
+		BaseURL:         *baseURL,
 		ServerReachable: healthOK(*baseURL),
 		TestEventPolicy: "session.started then session.ended: verifies authentication and the write path without creating a building or room",
 		NextActions:     append([]string(nil), detection.Instructions...),
@@ -78,12 +97,12 @@ func runAttach(args []string) error {
 
 	executable, err := os.Executable()
 	if err != nil {
-		return err
+		return attachReport{}, false, err
 	}
 	if *dryRun {
 		install, err := installedAdapterFor(ctx(), detection, true, agentName, executable)
 		if err != nil {
-			return err
+			return attachReport{}, false, err
 		}
 		report.Install = install
 		if install != nil && install.ConfigPath != "" {
@@ -92,13 +111,13 @@ func runAttach(args []string) error {
 	} else {
 		if !*noStart {
 			if err := ensureServer(*baseURL); err != nil {
-				return err
+				return attachReport{}, false, err
 			}
 		}
 		report.ServerReachable = healthOK(*baseURL)
 		cfg, connectedNow, err := ensureAgentConfig(*baseURL, agentName, kind)
 		if err != nil {
-			return err
+			return attachReport{}, false, err
 		}
 		report.ConnectedNow = connectedNow
 		report.CredentialPath = agentConfigPath(cfg.Name)
@@ -110,7 +129,7 @@ func runAttach(args []string) error {
 			}
 		}
 		if err != nil {
-			return fmt.Errorf("verify agent event path: %w", err)
+			return attachReport{}, false, fmt.Errorf("verify agent event path: %w", err)
 		}
 		report.Probe = &probe
 
@@ -119,19 +138,14 @@ func runAttach(args []string) error {
 		// into a black hole.
 		install, err := installedAdapterFor(ctx(), detection, false, agentName, executable)
 		if err != nil {
-			return err
+			return attachReport{}, false, err
 		}
 		report.Install = install
 		if install != nil && install.ConfigPath != "" {
 			report.Detection.ConfigPaths = appendUnique(report.Detection.ConfigPaths, install.ConfigPath)
 		}
 	}
-
-	if *asJSON {
-		return printJSON(report)
-	}
-	printAttachReport(report)
-	return nil
+	return report, *asJSON, nil
 }
 
 func installedAdapterFor(ctx context.Context, detection adapter.Detection, dryRun bool, agentName, executable string) (*adapter.InstallResult, error) {
@@ -240,6 +254,149 @@ func printDetectionReport(detection adapter.Detection) {
 	}
 }
 
+type initReport struct {
+	attachReport
+	Status string       `json:"status"`
+	Doctor doctorReport `json:"doctor"`
+}
+
+func runInit(args []string) error {
+	report, asJSON, err := performAttachCommand("init", args)
+	if err != nil {
+		return err
+	}
+	status := initStatus(report)
+	report.NextActions = initNextActions(report, status)
+	doctor := buildDoctorReport(report.Detection.AgentName, report.Detection.Kind, report.BaseURL)
+	result := initReport{attachReport: report, Status: status, Doctor: doctor}
+	if asJSON {
+		return printJSON(result)
+	}
+	printInitReport(result)
+	return nil
+}
+
+func initStatus(report attachReport) string {
+	detection := report.Detection
+	if detection.Adapter == "agent-mcp-manual" {
+		return "manual_mcp_required"
+	}
+	if detection.Adapter == "codex-hooks" {
+		if !hooksTrusted(detection) {
+			return "trust_required"
+		}
+		if report.Install != nil && report.Install.Changed {
+			return "restart_required"
+		}
+		return "ready"
+	}
+	if detection.Adapter == "hermes-hooks" {
+		if report.Install != nil && report.Install.Changed {
+			return "restart_required"
+		}
+		return "ready"
+	}
+	if detection.AgentName == "generic" || detection.Kind == "generic" {
+		return "identity_required"
+	}
+	if detection.Level == adapter.LevelC {
+		return "manual_mcp_required"
+	}
+	return "wrapped_process_required"
+}
+
+func hooksTrusted(detection adapter.Detection) bool {
+	for _, evidence := range detection.Evidence {
+		if evidence.Capability == "hooks_trust" {
+			return evidence.Available
+		}
+	}
+	return false
+}
+
+func initNextActions(report attachReport, status string) []string {
+	actions := append([]string(nil), report.Detection.Instructions...)
+	switch status {
+	case "identity_required":
+		actions = append(actions,
+			"未识别到当前 Agent 的可执行入口；请提供真实启动命令，或配置神都 MCP。不要猜测 Agent 名称或类型。",
+			"如果接受 B 级兜底，请使用 `shendu run` 重新启动该 Agent 会话。",
+		)
+	case "restart_required":
+		actions = append(actions, "配置已安装；请新建 Agent 会话，让新的 hooks 或 MCP 配置生效。")
+	case "trust_required":
+		actions = append(actions, "请在当前 Agent 宿主中审查并批准神都 hooks；不要手工伪造 trusted 状态。")
+	case "manual_mcp_required":
+		actions = append(actions, "在 Agent 中手动注册神都 MCP 后，新建会话并实际调用一次工具。")
+	case "wrapped_process_required":
+		actions = append(actions, "如果该 Agent 没有原生 hooks 或 MCP，请用 `shendu run` 作为父进程重新启动。")
+	case "ready":
+		actions = append(actions, "初始化完成；后续任务可通过神都 CLI 或 MCP 主动上报。")
+	}
+	return actions
+}
+
+func printInitReport(report initReport) {
+	fmt.Printf("初始化状态: %s\n", report.Status)
+	printAttachReport(report.attachReport)
+	fmt.Printf("Doctor 认证有效: %v\n", report.Doctor.Authenticated)
+	if report.Doctor.Error != "" {
+		fmt.Printf("Doctor 诊断: %s\n", report.Doctor.Error)
+	}
+}
+
+func runSkill(args []string) error {
+	if len(args) == 0 || args[0] != "install" {
+		return errors.New("usage: shendu skill install --agent NAME [--target-dir DIR] [--dry-run] [--json]")
+	}
+	fs := flag.NewFlagSet("skill install", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	agentName := fs.String("agent", "", "agent name")
+	targetDir := fs.String("target-dir", "", "explicit agent skill directory")
+	dryRun := fs.Bool("dry-run", false, "print the installation result without writing files")
+	force := fs.Bool("force", false, "overwrite an unmanaged skill file")
+	asJSON := fs.Bool("json", false, "print JSON")
+	if err := parseFlags(fs, args[1:]); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("usage: shendu skill install --agent NAME [--target-dir DIR] [--dry-run] [--json]")
+	}
+	if strings.TrimSpace(*agentName) == "" && strings.TrimSpace(*targetDir) == "" {
+		return errors.New("skill install requires --agent or --target-dir")
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	result, err := skillsvc.Install(*agentName, *targetDir, executable, *dryRun, *force)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return printJSON(result)
+	}
+	fmt.Printf("技能目录: %s\n", result.TargetDir)
+	fmt.Printf("技能文件: %s\n", result.Path)
+	if result.DryRun {
+		fmt.Println("dry-run: 未写入技能文件。")
+	} else if result.Changed {
+		fmt.Println("技能安装: 已更新")
+	} else {
+		fmt.Println("技能安装: 已是最新")
+	}
+	return nil
+}
+
+type doctorReport struct {
+	Detection       adapter.Detection `json:"detection"`
+	ServerReachable bool              `json:"server_reachable"`
+	CredentialFound bool              `json:"credential_found"`
+	Authenticated   bool              `json:"authenticated"`
+	CredentialPath  string            `json:"credential_path,omitempty"`
+	Error           string            `json:"error,omitempty"`
+}
+
 func runDoctor(args []string) error {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -259,19 +416,31 @@ func runDoctor(args []string) error {
 		return err
 	}
 	kind := adapter.NormalizeKind(*kindFlag, agentName)
-	report := struct {
-		Detection       adapter.Detection `json:"detection"`
-		ServerReachable bool              `json:"server_reachable"`
-		CredentialFound bool              `json:"credential_found"`
-		Authenticated   bool              `json:"authenticated"`
-		CredentialPath  string            `json:"credential_path,omitempty"`
-		Error           string            `json:"error,omitempty"`
-	}{
+	report := buildDoctorReport(agentName, kind, *baseURL)
+	if *asJSON {
+		return printJSON(report)
+	}
+	printDetectionReport(report.Detection)
+	fmt.Printf("服务可达: %v\n", report.ServerReachable)
+	fmt.Printf("凭证存在: %v\n", report.CredentialFound)
+	fmt.Printf("认证有效: %v\n", report.Authenticated)
+	fmt.Printf("凭证路径: %s\n", report.CredentialPath)
+	if report.Error != "" {
+		fmt.Printf("诊断: %s\n", report.Error)
+	}
+	for _, instruction := range report.Detection.Instructions {
+		fmt.Printf("下一步: %s\n", instruction)
+	}
+	return nil
+}
+
+func buildDoctorReport(agentName, kind, baseURL string) doctorReport {
+	report := doctorReport{
 		Detection:       adapter.Detect(agentName, kind),
-		ServerReachable: healthOK(*baseURL),
+		ServerReachable: healthOK(baseURL),
 		CredentialPath:  agentConfigPath(agentName),
 	}
-	cfg, err := loadAgent(agentName, *baseURL)
+	cfg, err := loadAgent(agentName, baseURL)
 	if err == nil {
 		report.CredentialFound = cfg.Token != ""
 		if report.ServerReachable {
@@ -286,24 +455,7 @@ func runDoctor(args []string) error {
 	} else {
 		report.Error = err.Error()
 	}
-	if *asJSON {
-		if err := printJSON(report); err != nil {
-			return err
-		}
-	} else {
-		printDetectionReport(report.Detection)
-		fmt.Printf("服务可达: %v\n", report.ServerReachable)
-		fmt.Printf("凭证存在: %v\n", report.CredentialFound)
-		fmt.Printf("认证有效: %v\n", report.Authenticated)
-		fmt.Printf("凭证路径: %s\n", report.CredentialPath)
-		if report.Error != "" {
-			fmt.Printf("诊断: %s\n", report.Error)
-		}
-		for _, instruction := range report.Detection.Instructions {
-			fmt.Printf("下一步: %s\n", instruction)
-		}
-	}
-	return nil
+	return report
 }
 
 func runAgentProcess(args []string) error {
@@ -451,6 +603,12 @@ func runHermesHook(args []string) error {
 		return err
 	}
 	resolveCWD := firstNonEmpty(*cwd, input.CWD)
+	if adapter.IsInternalAgentPath(resolveCWD) {
+		if *asJSON {
+			return printJSON(map[string]any{"ignored": true, "reason": "internal_agent_path", "event": *eventName})
+		}
+		return nil
+	}
 	anchor, err := adapter.ResolveProject(resolveCWD, *projectKey, "")
 	if err != nil {
 		return err
@@ -517,6 +675,12 @@ func runCodexHook(args []string) error {
 		return err
 	}
 	resolveCWD := firstNonEmpty(*cwd, input.CWD)
+	if adapter.IsInternalAgentPath(resolveCWD) {
+		if *asJSON {
+			return printJSON(map[string]any{"ignored": true, "reason": "internal_agent_path", "event": *eventName})
+		}
+		return nil
+	}
 	anchor, err := adapter.ResolveProject(resolveCWD, *projectKey, "")
 	if err != nil {
 		return err

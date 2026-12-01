@@ -15,7 +15,7 @@
 - Go 单二进制本地服务，内嵌 React Web UI；
 - SQLite 本地存储；
 - CLI、本地 REST、stdio MCP、OpenAPI 和 Go SDK；
-- 统一入口 `shendu attach --auto`，按可验证能力自动选择 A/B/C 接入级别；
+- 统一入口 `shendu init --auto`，按可验证能力自动选择 A/B/C 接入级别；
 - 标准 Agent Event 合同、幂等事件写入、ProjectLink 和 AgentSession；
 - Hermes A 级生命周期 hooks Adapter；
 - Codex A 级生命周期 hooks Adapter（当前实测运行时为 `codex-cli 0.171.0-alpha.13`；精确兼容门槛以代码为准）；
@@ -44,19 +44,19 @@
 make build
 ```
 
-先在目标 Agent 的 Shell 或对话中预览，不会写配置、申请凭证或发送真实事件：
+先在目标 Agent 的 Shell 中预览，不会写配置、申请凭证或发送真实事件：
 
 ```bash
-/absolute/path/to/shendu attach --auto --dry-run
+/absolute/path/to/shendu init --auto --dry-run --json
 ```
 
-确认能力报告后执行统一接入：
+确认能力报告后执行统一初始化：
 
 ```bash
-/absolute/path/to/shendu attach --auto
+/absolute/path/to/shendu init --auto
 ```
 
-`attach --auto` 会：
+`init --auto` 会：
 
 1. 从当前环境识别 Agent，也可用 `--agent NAME` 修正；
 2. 检查本地服务，未启动时按目标 loopback 地址自动启动；
@@ -64,15 +64,18 @@ make build
 4. 探测可验证的 hooks、MCP、Shell 和进程包装能力；
 5. 自动选择最高可靠的 A/B/C 接入级别；
 6. 安装安全的 Adapter，或输出明确的降级路径；
-7. 写入一个 `session.started` 测试事件，验证认证和事件写路径，但不会创建建筑或房间。
+7. 写入一个 `session.started` 测试事件，验证认证和事件写路径，但不会创建建筑或房间；
+8. 运行 doctor 并输出 `ready`、`restart_required`、`trust_required`、`identity_required`、`manual_mcp_required` 或 `wrapped_process_required` 状态。
 
 Codex A 级运行时（当前实测为 `codex-cli 0.171.0-alpha.13`）会安装 4 个生命周期 hooks。安装后必须新建 Codex 会话，并在宿主内审查批准这些 hooks；当前已打开的会话不会热加载新配置。"已安装"、"已信任"和"已在全新会话中实际运行"是三个不同阶段，不能用配置文件存在代替运行时验收。
 
-完整机器可读报告：
+如果宿主支持技能安装，可以先安装初始化技能：
 
 ```bash
-/absolute/path/to/shendu attach --auto --dry-run --json
+/absolute/path/to/shendu skill install --agent codex
 ```
+
+未知 Agent 使用 `--target-dir /path/to/agent/skills`，神都不会猜测或修改未知配置。
 
 `connect` 仍然保留为底层凭证命令，适合需要手动管理 MCP 配置或排查问题的用户；普通使用不需要先执行它。
 
@@ -85,14 +88,14 @@ http://127.0.0.1:8787
 需要改用其他本机端口时：
 
 ```bash
-SHENDU_URL=http://127.0.0.1:8799 ./bin/shendu attach --auto
+SHENDU_URL=http://127.0.0.1:8799 ./bin/shendu init --auto
 ```
 
 地址优先级固定为 `--url > SHENDU_URL > Agent 凭证中的 base_url`。
 
 ## Agent 无关接入
 
-用户侧只需要记住一个动作：`shendu attach --auto`。用户在 Codex、Hermes、DeepSeek Harness、WorkBuddy 或其他具备 Shell/Agent 能力的宿主中执行同一动作，不需要手工选择 A/B/C。
+用户侧只需要记住一个动作：`shendu init --auto`。用户在 Codex、Hermes、DeepSeek Harness、WorkBuddy 或其他具备 Shell/Agent 能力的宿主中执行同一动作，不需要手工选择 A/B/C。`attach --auto` 仍保留为底层能力探测和安装入口。
 
 | 级别 | 能力 | 当前实现 | 自动覆盖范围 |
 |---|---|---|---|

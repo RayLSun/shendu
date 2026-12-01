@@ -1,5 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
-import type { PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from 'react'
+import { useMemo } from 'react'
 import type { City, CityBuilding as CityBuildingType } from '../types'
 import { districtOf, statusOf } from '../lib/city'
 
@@ -693,71 +692,11 @@ function renderScene(
   ].join('')
 }
 
-function normalizedQuarter(value: number) {
-  return ((value % 4) + 4) % 4
-}
-
 export default function CityScene({ city, visibleDistricts, selectedId, statusFilter, searchIds, onSelect }: CitySceneProps) {
-  const [quarter, setQuarter] = useState(0)
-  const [view, setView] = useState({ zoom: 1, x: 0, y: 0 })
-  const drag = useRef<{
-    pointerId: number
-    startX: number
-    startY: number
-    startQuarter: number
-    startViewX: number
-    startViewY: number
-    moved: boolean
-    pan: boolean
-  } | undefined>(undefined)
-  const suppressClick = useRef(false)
   const scene = useMemo(
-    () => renderScene(city, visibleDistricts, selectedId, statusFilter, searchIds, quarter),
-    [city, visibleDistricts, selectedId, statusFilter, searchIds, quarter],
+    () => renderScene(city, visibleDistricts, selectedId, statusFilter, searchIds, 0),
+    [city, visibleDistricts, selectedId, statusFilter, searchIds],
   )
-
-  function handlePointerDown(event: ReactPointerEvent<SVGSVGElement>) {
-    const pan = event.shiftKey || event.button === 1
-    drag.current = {
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
-      startQuarter: quarter,
-      startViewX: view.x,
-      startViewY: view.y,
-      moved: false,
-      pan,
-    }
-    event.currentTarget.setPointerCapture(event.pointerId)
-  }
-
-  function handlePointerMove(event: ReactPointerEvent<SVGSVGElement>) {
-    const current = drag.current
-    if (!current || current.pointerId !== event.pointerId) return
-    const dx = event.clientX - current.startX
-    const dy = event.clientY - current.startY
-    if (Math.abs(dx) + Math.abs(dy) > 4) current.moved = true
-    if (current.pan) {
-      setView((previous) => ({ ...previous, x: current.startViewX + dx, y: current.startViewY + dy }))
-      return
-    }
-    const nextQuarter = normalizedQuarter(current.startQuarter - Math.round(dx / 110))
-    if (nextQuarter !== quarter) setQuarter(nextQuarter)
-  }
-
-  function handlePointerUp(event: ReactPointerEvent<SVGSVGElement>) {
-    const current = drag.current
-    if (!current || current.pointerId !== event.pointerId) return
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
-    suppressClick.current = current.moved
-    drag.current = undefined
-  }
-
-  function handleWheel(event: ReactWheelEvent<SVGSVGElement>) {
-    event.preventDefault()
-    const factor = event.deltaY > 0 ? 0.9 : 1.1
-    setView((previous) => ({ ...previous, zoom: Math.max(0.68, Math.min(2.35, previous.zoom * factor)) }))
-  }
 
   return (
     <svg
@@ -766,20 +705,7 @@ export default function CityScene({ city, visibleDistricts, selectedId, statusFi
       preserveAspectRatio="xMidYMid slice"
       role="img"
       aria-label="神都等距任务城市沙盘"
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
-      onPointerCancel={() => { drag.current = undefined }}
-      onWheel={handleWheel}
-      onDoubleClick={() => {
-        setQuarter(0)
-        setView({ zoom: 1, x: 0, y: 0 })
-      }}
       onClick={(event) => {
-        if (suppressClick.current) {
-          suppressClick.current = false
-          return
-        }
         const target = event.target instanceof Element ? event.target.closest<SVGGElement>('[data-building]') : null
         const building = target ? city.buildings.find((item) => item.id === target.dataset.building) : undefined
         if (building || !target) onSelect(building)
@@ -801,9 +727,7 @@ export default function CityScene({ city, visibleDistricts, selectedId, statusFi
         <filter id="blur8"><feGaussianBlur stdDeviation="8"/></filter>
         <filter id="blur24"><feGaussianBlur stdDeviation="24"/></filter>
       </defs>
-      <g transform={`translate(${view.x} ${view.y}) translate(${CX} ${CY}) scale(${view.zoom}) translate(${-CX} ${-CY})`}>
-        <g dangerouslySetInnerHTML={{ __html: scene }} />
-      </g>
+      <g dangerouslySetInnerHTML={{ __html: scene }} />
     </svg>
   )
 }

@@ -17,6 +17,8 @@ const LIVE_META: Record<LiveMode, { label: string; className: string }> = {
   polling: { label: 'LOCAL · POLL', className: 'is-polling' },
 }
 
+const MANUAL_TASK_CREATION_ENABLED = false
+
 function App() {
   const [city, setCity] = useState<City>()
   const [loading, setLoading] = useState(true)
@@ -175,7 +177,9 @@ function App() {
             <i /> {LIVE_META[liveMode].label}
           </div>
           <button className="secondary-button" onClick={() => setShowGuide(true)}>接入 Agent</button>
-          <button className="primary-button" onClick={() => setShowCreate(true)}>＋ 新建大楼</button>
+          {MANUAL_TASK_CREATION_ENABLED && (
+            <button className="primary-button" onClick={() => setShowCreate(true)}>＋ 新建大楼</button>
+          )}
         </div>
       </header>
 
@@ -265,7 +269,7 @@ function App() {
 
       <div className="map-hint">
         <span className="mouse-glyph">◈</span>
-        <div><strong>拖拽旋转 · 滚轮缩放</strong><small>点击大楼读取任务档案</small></div>
+        <div><strong>固定城市视角</strong><small>点击大楼，在右侧查看任务核心信息</small></div>
       </div>
 
       <div className="compass" aria-hidden="true">
@@ -293,8 +297,8 @@ function App() {
         <div className="empty-city">
           <span>城</span>
           <h2>神都尚且空旷</h2>
-          <p>建立第一栋任务大楼，或交给 Agent 开始施工。</p>
-          <button className="primary-button" onClick={() => setShowCreate(true)}>奠基第一栋大楼</button>
+          <p>接入 Agent 后，第一条任务会自动在这里创建第一栋大楼。</p>
+          <button className="secondary-button" onClick={() => setShowGuide(true)}>接入 Agent</button>
         </div>
       )}
 
@@ -308,7 +312,7 @@ function App() {
       )}
 
       {showGuide && <OnboardingModal onClose={() => setShowGuide(false)} onCopy={copyText} />}
-      {showCreate && (
+      {MANUAL_TASK_CREATION_ENABLED && showCreate && (
         <CreateTaskModal
           onClose={() => setShowCreate(false)}
           onCreated={(title) => {

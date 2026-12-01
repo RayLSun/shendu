@@ -41,6 +41,13 @@ export interface City {
   buffer: number
 }
 
+export interface OnboardingInfo {
+  executable: string
+  command: string
+  base_url: string
+  version: string
+}
+
 export interface Task {
   id: string
   workspace_id: string

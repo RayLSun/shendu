@@ -135,6 +135,7 @@ export default function TaskPanel({ building, refreshKey = 0, onClose, onCopy }:
             <span className="status-line__divider">/</span>
             {building.progress}% 完成
           </div>
+          <p className="task-panel__id">任务 ID · {building.id}</p>
         </div>
       </div>
 
@@ -148,14 +149,15 @@ export default function TaskPanel({ building, refreshKey = 0, onClose, onCopy }:
       {context && (
         <div className="task-panel__body">
           <section className="detail-block detail-block--summary">
+            <div className="core-summary-label">核心信息</div>
             <p>{context.task.summary || '暂无项目摘要。'}</p>
             {context.task.brief && <p className="muted-copy">{context.task.brief}</p>}
           </section>
 
           <div className="meta-grid">
-            <div><span>楼层</span><strong>{context.subtasks.length}</strong></div>
+            <div><span>楼层</span><strong>{context.subtasks.filter((item) => item.status === 'done').length} / {context.subtasks.length}</strong></div>
             <div><span>优先级</span><strong>{context.task.priority}</strong></div>
-            <div><span>版本</span><strong>v{context.task.version}</strong></div>
+            <div><span>施工队</span><strong>{context.active_execution?.agent_id ?? '待接入'}</strong></div>
             <div><span>更新</span><strong>{formatDate(context.task.updated_at)}</strong></div>
           </div>
 

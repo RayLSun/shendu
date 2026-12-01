@@ -84,6 +84,32 @@ func TestResolveProjectRejectsMalformedConfig(t *testing.T) {
 	}
 }
 
+func TestInternalAgentPath(t *testing.T) {
+	home := t.TempDir()
+	internalCases := []string{
+		filepath.Join(home, ".orca", "bots", "codex"),
+		filepath.Join(home, ".codex"),
+		filepath.Join(home, ".codex", "sessions"),
+		filepath.Join(home, ".hermes", "profiles", "default"),
+		filepath.Join(home, ".workbuddy", "workspace"),
+	}
+	for _, cwd := range internalCases {
+		if !isInternalAgentPath(cwd, home) {
+			t.Errorf("isInternalAgentPath(%q) = false, want true", cwd)
+		}
+	}
+	projectCases := []string{
+		filepath.Join(home, "SunProjects", "shendu"),
+		filepath.Join(home, ".codex-project"),
+		filepath.Join(home, ".orca", "other", "codex"),
+	}
+	for _, cwd := range projectCases {
+		if isInternalAgentPath(cwd, home) {
+			t.Errorf("isInternalAgentPath(%q) = true, want false", cwd)
+		}
+	}
+}
+
 func writeProjectConfig(t *testing.T, root string, config projectConfig) {
 	t.Helper()
 	data, err := json.Marshal(config)

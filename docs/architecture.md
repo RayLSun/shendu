@@ -42,7 +42,7 @@ REST/SDK ───HTTP──┘             |
 
 接口：
 
-- CLI：`shendu attach --auto`、`doctor`、`run`、`hook`、`project`、`event`、`task ...`、`checkpoint`、`handoff`、`workspace ...`；
+- CLI：`shendu init --auto`、`attach --auto`、`doctor`、`run`、`hook`、`project`、`event`、`task ...`、`checkpoint`、`handoff`、`workspace ...`；
 - REST：`/api/v1/*`；
 - OpenAPI：`/openapi.yaml`；
 - stdio MCP：`shendu mcp --agent <name>`；
@@ -132,7 +132,7 @@ cp openapi.yaml internal/api/openapi.yaml
 用户侧统一执行：
 
 ```bash
-shendu attach --auto
+shendu init --auto
 ```
 
 `internal/adapter` 负责识别当前宿主并探测可验证能力，用户不需要手工选择接入级别：
@@ -328,7 +328,7 @@ go build -trimpath -o bin/shendu ./cmd/shendu
 ```bash
 go test ./... -count=1
 go vet ./...
-./bin/shendu attach --auto --dry-run --json
+./bin/shendu init --auto --dry-run --json
 git diff --check
 ```
 

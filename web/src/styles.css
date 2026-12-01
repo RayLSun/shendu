@@ -85,6 +85,10 @@ button:disabled {
   touch-action: none;
 }
 
+.map-building {
+  cursor: pointer;
+}
+
 .vignette,
 .atmosphere {
   position: absolute;
@@ -970,6 +974,18 @@ button:disabled {
   letter-spacing: 0.04em;
 }
 
+.task-panel__id {
+  max-width: 310px;
+  margin: 7px 0 0;
+  overflow: hidden;
+  color: #5f756e;
+  font-family: "SFMono-Regular", Consolas, monospace;
+  font-size: 8px;
+  letter-spacing: 0.03em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .status-line {
   display: flex;
   align-items: center;
@@ -1020,6 +1036,14 @@ button:disabled {
 
 .detail-block--summary {
   padding-top: 17px;
+}
+
+.core-summary-label {
+  margin-bottom: 8px;
+  color: var(--gold);
+  font-family: "SFMono-Regular", Consolas, monospace;
+  font-size: 8px;
+  letter-spacing: 0.16em;
 }
 
 .detail-block p,
@@ -1710,6 +1734,29 @@ button:disabled {
   scrollbar-width: thin;
 }
 
+.onboarding-state {
+  margin: 18px 0;
+  padding: 14px 16px;
+  border: 1px solid rgba(115, 226, 209, 0.14);
+  color: #8fa79d;
+  background: rgba(2, 12, 13, 0.58);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.onboarding-state p {
+  margin: 0;
+}
+
+.onboarding-state.is-error {
+  border-color: rgba(224, 123, 99, 0.34);
+  color: #e7aa98;
+}
+
+.onboarding-state .secondary-button {
+  margin-top: 10px;
+}
+
 .modal-actions {
   display: flex;
   justify-content: flex-end;
@@ -1809,10 +1856,6 @@ button:disabled {
   }
 
   .topbar__actions .secondary-button {
-    display: none;
-  }
-
-  .topbar__actions .primary-button {
     min-height: 34px;
     padding: 0 11px;
     font-size: 10px;

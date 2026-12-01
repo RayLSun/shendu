@@ -366,6 +366,18 @@ paths:
             schema: {$ref: '#/components/schemas/ExportPackage'}
       responses:
         '200': {description: 已导入}
+  /api/v1/onboarding:
+    get:
+      security: []
+      summary: 获取本机 Agent 接入提示词上下文
+      description: 仅接受来自 loopback 的请求；返回当前神都可执行文件的绝对路径和 shell 安全引用形式。
+      responses:
+        '200':
+          description: Agent 接入提示词上下文
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OnboardingInfo'}
+        '403': {description: 只能从本机访问}
   /api/v1/agents/connect:
     post:
       security: []
@@ -693,6 +705,14 @@ components:
         workspace_id: {type: string}
         base_url: {type: string}
         guide: {type: string}
+    OnboardingInfo:
+      type: object
+      required: [executable, command, base_url, version]
+      properties:
+        executable: {type: string}
+        command: {type: string, description: shell-safe quoted executable path}
+        base_url: {type: string}
+        version: {type: string}
     AgentEventSource:
       type: object
       required: [adapter, agent]

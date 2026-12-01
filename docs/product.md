@@ -67,7 +67,7 @@
 
 ## 5. 标准工作流
 
-1. 用户在目标 Agent 中执行一次 `shendu attach --auto`，由神都探测可验证能力并自动选择 A/B/C 接入；
+1. 用户在目标 Agent 中执行一次 `shendu init --auto`，由神都探测可验证能力并自动选择 A/B/C 接入；
 2. 用户或 Agent 创建 Task，或由首次实质 Agent Event 按项目锚点自动创建或复用 Task；
 3. Agent 运行 `shendu task list --agent <name>` 查找未完工大楼；
 4. Agent 读取 `task context`，获取 Brief、Subtask、最新 Handoff、事件、决策、产物和租约；
@@ -84,7 +84,7 @@
 
 - **主动写入关键事实**：Agent 负责在关键节点写 checkpoint、decision 和 handoff，神都不读取聊天窗口；
 - **有限自动记录**：已验证的生命周期 hooks 可以自动记录 session/turn 事件和有限摘要，但不能替代 Agent 主动提交语义状态；
-- **统一入口**：用户只执行 `shendu attach --auto`，接入级别由可验证的 hooks、MCP、Shell 和进程包装能力决定，不由品牌名推断；
+- **统一入口**：用户只执行 `shendu init --auto`，接入级别由可验证的 hooks、MCP、Shell 和进程包装能力决定，不由品牌名推断；
 - **诚实降级**：MCP 工具存在不等于 Agent 会自动调用，MCP 注册成功也不等于神都自动监听或捕获完整会话；
 - **追加历史**：关键写操作产生 Event，不静默覆盖历史；
 - **幂等重试**：支持 `Idempotency-Key`，相同请求重放不会重复创建业务结果；
@@ -108,7 +108,7 @@
 ## 8. 当前可用能力
 
 - 默认 Workspace 与 `神都 v1.0` 种子任务；
-- 统一 Agent 接入 `attach --auto`、能力诊断 `doctor` 和 B 级进程包装器 `shendu run`；
+- 统一 Agent 接入 `init --auto`、底层安装 `attach --auto`、能力诊断 `doctor` 和 B 级进程包装器 `shendu run`；
 - 标准 Agent Event、幂等事件写入、ProjectLink 和 AgentSession；
 - Hermes A 级生命周期 hooks Adapter；Codex A 级生命周期 hooks Adapter（当前实测 `0.171.0-alpha.13`；精确兼容门槛以代码为准）；未通过已验证运行时门槛的旧 Codex 降级为 C；Generic/DeepSeek/WorkBuddy 默认 B 级包装路径；
 - Task 创建和查询；

@@ -8,7 +8,7 @@
 用户统一动作
     │
     ▼
-shendu attach --auto
+shendu init --auto
     │
     ├─ 探测当前 Agent 的可验证能力
     ├─ 自动选择 A / B / C
@@ -53,27 +53,33 @@ make build
 
 本地开源版只允许 `127.0.0.1` 或其他 loopback 地址，不提供 VPS、公网域名、远程自托管或多设备同步。
 
-## 3. 统一接入：`attach --auto`
+## 3. 统一初始化：`init --auto`
 
 在目标 Agent 可调用的 Shell 中，先执行只读预览：
 
 ```bash
-/absolute/path/to/shendu attach --auto --dry-run
+/absolute/path/to/shendu init --auto --dry-run --json
 ```
 
 确认后执行：
 
 ```bash
-/absolute/path/to/shendu attach --auto
+/absolute/path/to/shendu init --auto
 ```
 
-机器可读报告：
+如果宿主支持技能安装，可以先安装初始化技能：
 
 ```bash
-/absolute/path/to/shendu attach --auto --dry-run --json
+/absolute/path/to/shendu skill install --agent codex
 ```
 
-`attach --auto` 会：
+未知 Agent 使用：
+
+```bash
+/absolute/path/to/shendu skill install --agent <name> --target-dir /path/to/agent/skills
+```
+
+`init --auto` 会：
 
 1. 识别当前 Agent；如果环境信号不足，可用 `--agent NAME` 修正；
 2. 解析项目锚点；
@@ -82,7 +88,8 @@ make build
 5. 探测可验证的 hooks、MCP、Shell 和进程包装能力；
 6. 自动选择当前最高可靠的 A/B/C 级别；
 7. 通过标准事件入口写入一个 `session.started` 测试事件，验证认证和写路径；
-8. 安装 Adapter，或输出准确的降级说明。
+8. 安装 Adapter，或输出准确的降级说明；
+9. 运行 doctor，并返回 `ready`、`restart_required`、`trust_required`、`identity_required`、`manual_mcp_required` 或 `wrapped_process_required` 状态。
 
 安全边界：
 
@@ -91,7 +98,7 @@ make build
 - 安装是最后一步，测试失败不会先修改 Agent 配置；
 - 测试事件使用 `session.started`，只建立会话记录，不创建建筑或房间。
 
-`connect` 仍然保留为底层凭证命令，适合手动管理 MCP 配置或排查问题；普通使用不需要先执行 `connect`。
+`attach --auto` 仍然保留为底层能力探测和安装入口；`connect` 保留为底层凭证命令。普通使用不需要直接调用它们。
 
 ## 4. A/B/C 能力分级
 
@@ -202,26 +209,15 @@ SessionEnd        -> session.ended
 - `POST /api/v1/agent-events`；
 - REST 任务写入接口。
 
-## 5. 可以直接交给 Agent 的提示词
+## 5. 可以直接交给 Agent 的初始化命令
 
-把绝对路径替换为你机器上的实际路径，然后将下面内容交给 Agent：
+把绝对路径替换为你机器上的实际路径，然后在目标 Agent 的 Shell 中执行：
 
-```text
-你是神都项目中的执行 Agent。
-
-第一步：在当前项目中运行
-/absolute/path/to/shendu attach --auto
-
-第二步：阅读 attach 输出的能力报告，按报告完成首次授权；不要自行选择 A/B/C。
-
-第三步：开始任务前运行
-/absolute/path/to/shendu task list --agent <agent-name>
-
-第四步：读取 task context，领取租约，在关键阶段写 checkpoint，结束前写 handoff。
-不要伪造未完成的工作，也不要把 Token、密钥或完整私有思维链写入神都。
+```bash
+/absolute/path/to/shendu init --auto
 ```
 
-`attach --auto` 会自动判断当前宿主的最高可靠接入级别，不需要用户手工安装不同 Agent 的插件。Codex hooks Adapter（当前实测 `0.171.0-alpha.13`）安装 hooks 后，需要新建会话并完成宿主内的信任审批。
+初始化完成后，再使用 `task list`、`task context`、`task claim`、`checkpoint` 和 `handoff` 进入任务工作流。Codex hooks Adapter（当前实测 `0.171.0-alpha.13`）安装 hooks 后，需要新建会话并完成宿主内的信任审批。
 
 ## 6. 可选 stdio MCP 配置
 

@@ -31,6 +31,13 @@ type HermesHookInput struct {
 	} `json:"extra"`
 }
 
+var hermesHookRoutes = []HookEventRoute{
+	{Native: "on_session_start", Canonical: model.AgentEventSessionStarted},
+	{Native: "pre_llm_call", Canonical: model.AgentEventTurnStarted},
+	{Native: "post_llm_call", Canonical: model.AgentEventTurnCompleted},
+	{Native: "on_session_end", Canonical: model.AgentEventSessionEnded},
+}
+
 func ParseHermesHookInput(data []byte) (HermesHookInput, error) {
 	var input HermesHookInput
 	if err := json.Unmarshal(data, &input); err != nil {
@@ -54,29 +61,22 @@ func ParseHermesHookInput(data []byte) (HermesHookInput, error) {
 // Shendu event contract. The second return value is true when the hook is
 // intentionally ignored.
 func TranslateHermesHook(eventName string, input HermesHookInput, anchor ProjectAnchor, agentName string) (model.AgentEvent, bool, error) {
-	eventName = strings.TrimSpace(eventName)
-	if eventName == "" {
-		eventName = input.HookEventName
+	requestedEvent := strings.TrimSpace(input.HookEventName)
+	if requestedEvent == "" {
+		requestedEvent = strings.TrimSpace(eventName)
 	}
-	if eventName == "on_session_end" {
+	route, ok := MatchHookEventRoute(hermesHookRoutes, requestedEvent)
+	if !ok {
+		return model.AgentEvent{}, false, fmt.Errorf("unsupported Hermes hook event %q", requestedEvent)
+	}
+	if route.Canonical == model.AgentEventSessionEnded {
 		return model.AgentEvent{}, true, nil
 	}
-
-	var eventType string
-	switch eventName {
-	case "on_session_start":
-		eventType = model.AgentEventSessionStarted
-	case "pre_llm_call":
-		eventType = model.AgentEventTurnStarted
-	case "post_llm_call":
-		eventType = model.AgentEventTurnCompleted
-	default:
-		return model.AgentEvent{}, false, fmt.Errorf("unsupported Hermes hook event %q", eventName)
-	}
+	eventType := route.Canonical
 
 	sessionID := firstNonEmpty(input.Extra.SessionID, input.SessionID)
 	if sessionID == "" {
-		return model.AgentEvent{}, false, fmt.Errorf("Hermes hook %s payload is missing session_id", eventName)
+		return model.AgentEvent{}, false, fmt.Errorf("Hermes hook %s payload is missing session_id", requestedEvent)
 	}
 	turnID := input.Extra.TurnID
 	if eventType == model.AgentEventTurnStarted || eventType == model.AgentEventTurnCompleted {
@@ -101,10 +101,14 @@ func TranslateHermesHook(eventName string, input HermesHookInput, anchor Project
 		}
 	}
 	if eventType == model.AgentEventTurnStarted && input.Extra.UserMessage != "" {
-		payload["summary"] = input.Extra.UserMessage
+		if summary := summarizeHookText(input.Extra.UserMessage); summary != "" {
+			payload["summary"] = summary
+		}
 	}
 	if eventType == model.AgentEventTurnCompleted && input.Extra.AssistantResponse != "" {
-		payload["summary"] = input.Extra.AssistantResponse
+		if summary := summarizeHookText(input.Extra.AssistantResponse); summary != "" {
+			payload["summary"] = summary
+		}
 	}
 	if input.Extra.IsFirstTurn {
 		payload["is_first_turn"] = true

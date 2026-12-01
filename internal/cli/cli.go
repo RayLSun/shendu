@@ -53,6 +53,10 @@ func Run(args []string) int {
 		err = runConnect(args[1:])
 	case "attach":
 		err = runAttach(args[1:])
+	case "init":
+		err = runInit(args[1:])
+	case "skill":
+		err = runSkill(args[1:])
 	case "hook":
 		err = runHook(args[1:])
 	case "run":
@@ -109,6 +113,8 @@ func printHelp() {
 用法:
   shendu serve [--addr 127.0.0.1:8787] [--db PATH] [--no-seed]
               [--backup-dir PATH] [--backup-interval 24h] [--backup-keep 7]
+  shendu init --auto [--agent NAME] [--kind KIND] [--dry-run] [--json]
+  shendu skill install --agent NAME [--target-dir DIR] [--dry-run] [--json]
   shendu attach --auto [--agent NAME] [--kind KIND] [--dry-run] [--json]
   shendu doctor [--agent NAME] [--kind KIND] [--json]
   shendu run --agent NAME --name DISPLAY -- <command...>

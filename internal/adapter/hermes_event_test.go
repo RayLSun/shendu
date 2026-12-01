@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -43,6 +44,7 @@ func TestTranslateHermesHook(t *testing.T) {
 	}
 
 	input.Extra.AssistantResponse = "已完成"
+	input.HookEventName = "post_llm_call"
 	completed, ignored, err := TranslateHermesHook("post_llm_call", input, anchor, "hermes")
 	if err != nil || ignored {
 		t.Fatalf("TranslateHermesHook completed = ignored %v, err %v", ignored, err)
@@ -54,6 +56,7 @@ func TestTranslateHermesHook(t *testing.T) {
 		t.Fatalf("completed summary = %#v", completed.Payload["summary"])
 	}
 
+	input.HookEventName = "on_session_end"
 	_, ignored, err = TranslateHermesHook("on_session_end", input, anchor, "hermes")
 	if err != nil || !ignored {
 		t.Fatalf("on_session_end = ignored %v, err %v", ignored, err)
@@ -68,6 +71,65 @@ func TestTranslateHermesHookValidation(t *testing.T) {
 	_, _, err = TranslateHermesHook("pre_llm_call", HermesHookInput{}, ProjectAnchor{}, "hermes")
 	if err == nil || !strings.Contains(err.Error(), "missing session_id") {
 		t.Fatalf("missing session error = %v", err)
+	}
+}
+
+func TestTranslateHermesHookMapsNativeAndLegacyNames(t *testing.T) {
+	anchor := ProjectAnchor{CWD: "/tmp/p", Root: "/tmp/p", ProjectKey: "git:github.com/RayLSun/shendu"}
+	tests := []struct {
+		name        string
+		cliEvent    string
+		payloadHook string
+		wantType    string
+		ignored     bool
+	}{
+		{name: "native session start", cliEvent: "on_session_start", wantType: model.AgentEventSessionStarted},
+		{name: "legacy session start", cliEvent: model.AgentEventSessionStarted, wantType: model.AgentEventSessionStarted},
+		{name: "native turn started", cliEvent: "pre_llm_call", wantType: model.AgentEventTurnStarted},
+		{name: "legacy turn started", cliEvent: model.AgentEventTurnStarted, wantType: model.AgentEventTurnStarted},
+		{name: "native turn completed", cliEvent: "post_llm_call", wantType: model.AgentEventTurnCompleted},
+		{name: "legacy turn completed", cliEvent: model.AgentEventTurnCompleted, wantType: model.AgentEventTurnCompleted},
+		{name: "payload overrides mismatched cli event", cliEvent: model.AgentEventTurnCompleted, payloadHook: "pre_llm_call", wantType: model.AgentEventTurnStarted},
+		{name: "payload canonical alias is compatible", cliEvent: "pre_llm_call", payloadHook: model.AgentEventTurnCompleted, wantType: model.AgentEventTurnCompleted},
+		{name: "native session end ignored", cliEvent: "on_session_end", ignored: true},
+		{name: "legacy session end ignored", cliEvent: model.AgentEventSessionEnded, ignored: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			data, err := json.Marshal(map[string]any{
+				"hook_event_name": test.payloadHook,
+				"session_id":      "session-route",
+				"extra": map[string]any{
+					"user_message":       "测试事件映射",
+					"assistant_response": "完成",
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			input, err := ParseHermesHookInput(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			event, ignored, err := TranslateHermesHook(test.cliEvent, input, anchor, "hermes")
+			if err != nil {
+				t.Fatalf("TranslateHermesHook: %v", err)
+			}
+			if ignored != test.ignored {
+				t.Fatalf("ignored = %v, want %v", ignored, test.ignored)
+			}
+			if !ignored && event.EventType != test.wantType {
+				t.Fatalf("event type = %q, want %q", event.EventType, test.wantType)
+			}
+		})
+	}
+}
+
+func TestTranslateHermesHookRejectsUnknownPayloadEvent(t *testing.T) {
+	input := HermesHookInput{HookEventName: "unknown_hook", SessionID: "session-unknown"}
+	_, _, err := TranslateHermesHook("pre_llm_call", input, ProjectAnchor{ProjectKey: "p"}, "hermes")
+	if err == nil || !strings.Contains(err.Error(), "unknown_hook") {
+		t.Fatalf("unknown payload event error = %v", err)
 	}
 }
 

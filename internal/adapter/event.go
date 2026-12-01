@@ -44,3 +44,27 @@ func WorkspaceFromAnchor(anchor ProjectAnchor) model.AgentEventWorkspace {
 		CWD: anchor.CWD, ProjectRoot: anchor.Root, ProjectKey: anchor.ProjectKey, ProjectTitle: anchor.Title,
 	}
 }
+
+// HookEventRoute connects one host-native lifecycle hook to one canonical
+// Shendu Agent Event type. Adapter configuration should store Native, while
+// the task core should only ever receive Canonical.
+type HookEventRoute struct {
+	Native    string
+	Canonical string
+}
+
+// MatchHookEventRoute accepts the native hook name and, during migration, its
+// canonical event alias. This lets old installations recover without keeping a
+// second name table in the translator.
+func MatchHookEventRoute(routes []HookEventRoute, name string) (HookEventRoute, bool) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return HookEventRoute{}, false
+	}
+	for _, route := range routes {
+		if name == route.Native || name == route.Canonical {
+			return route, true
+		}
+	}
+	return HookEventRoute{}, false
+}

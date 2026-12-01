@@ -131,6 +131,30 @@ func TestRequiresAgentTokenForClaim(t *testing.T) {
 	}
 }
 
+func TestOnboardingEndpointReturnsLocalExecutable(t *testing.T) {
+	ts := newTestServer(t)
+	status, data := ts.request(t, http.MethodGet, "/api/v1/onboarding", "", "", nil)
+	if status != http.StatusOK {
+		t.Fatalf("onboarding status = %d, body = %s", status, data)
+	}
+	var info onboardingInfo
+	if err := json.Unmarshal(data, &info); err != nil {
+		t.Fatalf("decode onboarding response: %v", err)
+	}
+	if !filepath.IsAbs(info.Executable) {
+		t.Fatalf("onboarding executable = %q, want absolute path", info.Executable)
+	}
+	if strings.TrimSpace(info.Command) == "" {
+		t.Fatal("onboarding command is empty")
+	}
+	if info.BaseURL != "http://127.0.0.1:8787" {
+		t.Fatalf("onboarding base URL = %q", info.BaseURL)
+	}
+	if info.Version != localVersion {
+		t.Fatalf("onboarding version = %q, want %q", info.Version, localVersion)
+	}
+}
+
 func TestConnectIsLoopbackOnly(t *testing.T) {
 	ts := newTestServer(t)
 	body := bytes.NewBufferString(`{"name":"remote-agent","kind":"test","platform":"test"}`)
@@ -839,6 +863,7 @@ func TestOpenAPIIsValidAndMatchesRoutes(t *testing.T) {
 	expected := map[string][]string{
 		"/healthz":                                      {"get"},
 		"/openapi.yaml":                                 {"get"},
+		"/api/v1/onboarding":                            {"get"},
 		"/api/v1/tasks":                                 {"get", "post"},
 		"/api/v1/tasks/{task_id}":                       {"get"},
 		"/api/v1/tasks/{task_id}/context":               {"get"},

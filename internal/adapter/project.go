@@ -20,6 +20,14 @@ type projectConfig struct {
 	Title      string `json:"title"`
 }
 
+var internalAgentDirectories = []string{
+	filepath.Join(".orca", "bots"),
+	".codex",
+	".hermes",
+	".deepseek",
+	".workbuddy",
+}
+
 // ProjectAnchor is the stable identity used to reuse one building across
 // Agent sessions, processes and machines.
 type ProjectAnchor struct {
@@ -92,6 +100,39 @@ func ResolveProject(cwd, explicitKey, explicitTitle string) (ProjectAnchor, erro
 		CWD: absolute, Root: root, ProjectKey: key, Title: title,
 		CanonicalRemote: remote, Source: source,
 	}, nil
+}
+
+// IsInternalAgentPath reports whether cwd belongs to an Agent's private
+// runtime/config tree. These sessions are infrastructure, not user projects,
+// and must not pollute the task city with generated buildings.
+func IsInternalAgentPath(cwd string) bool {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return false
+	}
+	return isInternalAgentPath(cwd, home)
+}
+
+func isInternalAgentPath(cwd, home string) bool {
+	cwd = strings.TrimSpace(cwd)
+	if cwd == "" {
+		return false
+	}
+	absolute, err := filepath.Abs(cwd)
+	if err != nil {
+		return false
+	}
+	for _, relative := range internalAgentDirectories {
+		root := filepath.Join(home, relative)
+		rel, err := filepath.Rel(root, absolute)
+		if err != nil {
+			continue
+		}
+		if rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
+			return true
+		}
+	}
+	return false
 }
 
 func findProjectConfig(cwd string) (string, projectConfig, bool, error) {

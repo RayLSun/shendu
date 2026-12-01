@@ -35,6 +35,14 @@ func TestTranslateCodexHookLifecycle(t *testing.T) {
 			wantSummary: "实现神都自动接入",
 		},
 		{
+			name:        "machine context is reduced to readable intent",
+			eventName:   model.AgentEventTurnStarted,
+			payload:     `{"session_id":"session-orca","turn_id":"turn-orca","cwd":"/tmp/project","hook_event_name":"UserPromptSubmit","prompt":"[Orca: internal context. ` + "`orca bot chats`" + `]\n<<<\nchat:123  \"Home\"  last reply: \"private content\"\n>>>\n\nLook around: find what is waiting on your owner and suggest up to 5 next steps."}`,
+			wantType:    model.AgentEventTurnStarted,
+			wantTurn:    "turn-orca",
+			wantSummary: "Orca 自动化任务：Look around: find what is waiting on your owner and suggest up to 5 next steps.",
+		},
+		{
 			name:        "stop completes the same turn",
 			eventName:   model.AgentEventTurnCompleted,
 			payload:     `{"session_id":"session-1","turn_id":"turn-1","cwd":"/tmp/project","hook_event_name":"Stop","last_assistant_message":"  接入完成  ","transcript_path":"/secret/transcript.jsonl"}`,

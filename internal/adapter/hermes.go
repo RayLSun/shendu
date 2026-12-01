@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RayLSun/shendu/pkg/model"
 	"gopkg.in/yaml.v3"
 )
 
@@ -60,17 +61,12 @@ func InstallHermesHooks(configPath, agentName, executable string, dryRun bool) (
 		return result, err
 	}
 	baseCommand := quotedExecutable + " hook hermes --agent " + quotedAgent + " " + hermesManagedMarker
-	mappings := []struct {
-		hook  string
-		event string
-	}{
-		{hook: "on_session_start", event: "session.started"},
-		{hook: "pre_llm_call", event: "turn.started"},
-		{hook: "post_llm_call", event: "turn.completed"},
-	}
-	for _, mapping := range mappings {
-		command := baseCommand + " --event " + mapping.event
-		changed, err := upsertHermesHook(hooksNode, mapping.hook, command)
+	for _, route := range hermesHookRoutes {
+		if route.Canonical == model.AgentEventSessionEnded {
+			continue
+		}
+		command := baseCommand + " --event " + route.Native
+		changed, err := upsertHermesHook(hooksNode, route.Native, command)
 		if err != nil {
 			return result, err
 		}
