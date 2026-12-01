@@ -42,7 +42,7 @@ REST/SDK ───HTTP──┘             |
 
 接口：
 
-- CLI：`shendu init --auto`、`attach --auto`、`doctor`、`run`、`hook`、`project`、`event`、`task ...`、`checkpoint`、`handoff`、`workspace ...`；
+- CLI：`shendu init --auto`、`attach --auto`、`service ...`、`doctor`、`run`、`hook`、`project`、`event`、`task ...`、`checkpoint`、`handoff`、`workspace ...`；
 - REST：`/api/v1/*`；
 - OpenAPI：`/openapi.yaml`；
 - stdio MCP：`shendu mcp --agent <name>`；
@@ -143,7 +143,7 @@ shendu init --auto
 | B | 进程包装器 | `shendu run`；覆盖被包装进程的启动、工作轮次和结束 |
 | C | MCP/CLI/REST 主动上报 | 其他具备真实主动调用能力的宿主，以及旧 Codex 运行时；是否记录取决于 Agent 实际调用工具 |
 
-能力判断必须基于证据，品牌名称只用于选择 Adapter。例如 Hermes 需要有可执行文件或运行环境证据；Codex 的 A 级能力由版本门槛和 `features list` hooks 能力声明确认。安装后还必须通过官方 app-server `hooks/list` 确认 trusted，并用全新会话完成运行时验收；trusted 是运行前置条件，不是分级门槛。`codex-cli 0.139.0` 曾报告 hooks stable，但普通会话未实际执行用户生命周期 hooks，因此仍降级为 C。未知 MCP 宿主只输出配置指引，不自动修改未知格式的配置。
+能力判断必须基于证据，品牌名称只用于选择 Adapter。身份、当前 runtime、候选发现、能力探测和运行时验收是五层不同状态。Hermes 的 A 级要求版本和 hooks 管理 help 契约；Codex 的 A 级要求当前 runtime 无歧义、版本门槛和 `features list` hooks 能力声明确认，安装后还必须 trusted 并用全新会话产生匹配的新鲜事件。`codex-cli 0.139.0` 曾报告 hooks stable，但普通会话未实际执行用户生命周期 hooks，因此仍降级为 C。DSH 的 `DSH_NODE_EXECUTABLE` 只作 runtime 线索，当前 bundle launcher 只证实 profile/plugin CLI，MCP 契约未证实；未知 MCP 宿主只输出配置指引，不自动修改未知格式的配置。
 
 安全顺序固定为：解析项目锚点、检查服务、建立凭证、验证标准事件写入、最后安装 Adapter。服务、凭证或写路径失败时不能留下指向不可用服务的 Agent 配置。`--dry-run` 零配置写入、零凭证申请、零真实业务事件。
 
@@ -163,7 +163,8 @@ shendu init --auto
 ```text
 planned
    |
-   +--> ready
+   +--> runtime_observed --> ready
+   +--> verification_required
    |      |
    |      v
    +--> active <--> blocked
@@ -265,7 +266,9 @@ SQLite 备份默认每 24 小时执行，保留 7 份；支持手动备份、恢
 完整机器可读协议见 `openapi.yaml`；运行中通过 `/openapi.yaml` 提供。主要路由：
 
 ```text
-GET   /healthz
+GET   /healthz                         # service/local_only/protocol_version 身份握手
+GET   /api/v1/agent-runtime-observation
+POST  /api/v1/service/shutdown          # ownership token，受控停止内部入口
 GET   /openapi.yaml
 GET   /api/v1/tasks
 POST  /api/v1/tasks
@@ -329,6 +332,9 @@ go build -trimpath -o bin/shendu ./cmd/shendu
 go test ./... -count=1
 go vet ./...
 ./bin/shendu init --auto --dry-run --json
+./bin/shendu service status --json
+make package
+make smoke
 git diff --check
 ```
 

@@ -16,7 +16,11 @@ paths:
       security: []
       summary: 健康检查
       responses:
-        '200': {description: 服务正常}
+        '200':
+          description: 服务正常；客户端必须校验 service、local_only 与 protocol_version
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Health'}
   /openapi.yaml:
     get:
       security: []
@@ -421,6 +425,35 @@ paths:
               schema: {$ref: '#/components/schemas/AgentEventResult'}
         '401': {description: 缺少或无效的 Agent Token}
         '409': {description: 事件冲突}
+  /api/v1/agent-runtime-observation:
+    get:
+      summary: 查询匹配 Agent/adapter 的新鲜运行时事件
+      description: |
+        需要当前 Agent 的 Bearer Token。只返回 since 之后、agent 与 adapter
+        同时匹配的真实生命周期事件；attach-probe 不能解锁运行时验收。
+      parameters:
+        - {name: agent, in: query, required: false, schema: {type: string}}
+        - {name: adapter, in: query, required: true, schema: {type: string}}
+        - {name: session, in: query, required: false, schema: {type: string}}
+        - {name: since, in: query, required: false, schema: {type: string, format: date-time}}
+      responses:
+        '200':
+          description: 运行时观测结果
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AgentRuntimeObservation'}
+        '401': {description: 缺少或无效的 Agent Token}
+  /api/v1/service/shutdown:
+    post:
+      security: []
+      summary: 受 ownership token 保护的本地服务停止入口
+      description: 仅由 CLI 通过 0600 service ownership 文件调用；不接受 Agent Token 代替 ownership token。
+      parameters:
+        - {name: X-Shendu-Service-Token, in: header, required: true, schema: {type: string}}
+      responses:
+        '202': {description: 已接受安全停止请求}
+        '401': {description: ownership token 无效}
+        '403': {description: 非 loopback 来源}
   /api/v1/project-links:
     get:
       security: []
@@ -809,6 +842,30 @@ components:
         started_at: {type: string, format: date-time}
         last_seen_at: {type: string, format: date-time}
         ended_at: {type: string, format: date-time}
+    Health:
+      type: object
+      required: [ok, service, version, local_only, protocol_version]
+      properties:
+        ok: {type: boolean}
+        service: {type: string, const: shendu}
+        version: {type: string}
+        protocol_version: {type: string}
+        pid: {type: integer}
+        local_only: {type: boolean}
+        time: {type: string, format: date-time}
+        workspace: {type: string}
+    AgentRuntimeObservation:
+      type: object
+      required: [observed, agent, adapter, session_matched, since]
+      properties:
+        observed: {type: boolean}
+        agent: {type: string}
+        adapter: {type: string}
+        session_id: {type: string}
+        session_matched: {type: boolean}
+        since: {type: string, format: date-time}
+        event: {$ref: '#/components/schemas/AgentEventRecord'}
+        reason: {type: string}
     AgentEventRecord:
       type: object
       properties:

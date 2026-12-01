@@ -451,6 +451,20 @@ type AgentEventRecord struct {
 	CreatedAt      time.Time        `json:"created_at"`
 }
 
+// AgentRuntimeObservation answers whether a fresh lifecycle event from the
+// selected adapter has actually reached this workspace. Configuration and a
+// synthetic attach probe are deliberately insufficient.
+type AgentRuntimeObservation struct {
+	Observed       bool              `json:"observed"`
+	Agent          string            `json:"agent"`
+	Adapter        string            `json:"adapter"`
+	SessionID      string            `json:"session_id,omitempty"`
+	SessionMatched bool              `json:"session_matched"`
+	Since          time.Time         `json:"since"`
+	Event          *AgentEventRecord `json:"event,omitempty"`
+	Reason         string            `json:"reason,omitempty"`
+}
+
 type Actor struct {
 	Type string
 	ID   string

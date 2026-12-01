@@ -888,6 +888,8 @@ func TestOpenAPIIsValidAndMatchesRoutes(t *testing.T) {
 		"/api/v1/agents/connect":                        {"post"},
 		"/api/v1/agents/me":                             {"get"},
 		"/api/v1/agent-events":                          {"post"},
+		"/api/v1/agent-runtime-observation":             {"get"},
+		"/api/v1/service/shutdown":                      {"post"},
 		"/api/v1/project-links":                         {"get", "post"},
 	}
 	if len(spec.Paths) != len(expected) {
@@ -916,5 +918,123 @@ func TestOpenAPIIsValidAndMatchesRoutes(t *testing.T) {
 	status, data := ts.request(t, http.MethodGet, "/openapi.yaml", "", "", nil)
 	if status != http.StatusOK || !bytes.Equal(data, root) {
 		t.Fatalf("served OpenAPI status=%d and body match=%v", status, bytes.Equal(data, root))
+	}
+}
+
+func TestRuntimeObservationRequiresMatchingAdapterAndFreshness(t *testing.T) {
+	ts := newTestServer(t)
+	connected := ts.connect(t, "runtime-observer")
+	now := time.Now().UTC()
+	event := domain.AgentEvent{
+		SchemaVersion:  "1.0",
+		EventID:        "runtime-observation-event",
+		IdempotencyKey: "runtime-observation-key",
+		EventType:      domain.AgentEventSessionStarted,
+		OccurredAt:     now,
+		Source: domain.AgentEventSource{
+			Adapter:  "hermes-hooks",
+			Agent:    "runtime-observer",
+			HostID:   "test-host",
+			Platform: "test",
+		},
+		Workspace: domain.AgentEventWorkspace{ProjectKey: "path:/tmp/runtime-observer", ProjectRoot: "/tmp/runtime-observer"},
+		Session:   domain.AgentEventSession{ExternalSessionID: "runtime-session"},
+	}
+	status, data := ts.request(t, http.MethodPost, "/api/v1/agent-events", connected.Token, "", event)
+	if status != http.StatusAccepted {
+		t.Fatalf("send runtime event status = %d, body = %s", status, data)
+	}
+
+	status, data = ts.request(t, http.MethodGet, "/api/v1/agent-runtime-observation?agent=runtime-observer&adapter=hermes-hooks&since="+now.Add(-time.Minute).Format(time.RFC3339Nano), connected.Token, "", nil)
+	if status != http.StatusOK {
+		t.Fatalf("runtime observation status = %d, body = %s", status, data)
+	}
+	var response struct {
+		Observed bool                     `json:"observed"`
+		Event    *domain.AgentEventRecord `json:"event,omitempty"`
+	}
+	if err := json.Unmarshal(data, &response); err != nil {
+		t.Fatalf("decode runtime observation: %v", err)
+	}
+	if !response.Observed || response.Event == nil || response.Event.Source.Adapter != "hermes-hooks" {
+		t.Fatalf("runtime observation = %+v, want matching fresh event", response)
+	}
+
+	status, data = ts.request(t, http.MethodGet, "/api/v1/agent-runtime-observation?agent=runtime-observer&adapter=codex-hooks&since="+now.Add(-time.Minute).Format(time.RFC3339Nano), connected.Token, "", nil)
+	if status != http.StatusOK {
+		t.Fatalf("mismatched adapter status = %d, body = %s", status, data)
+	}
+	response.Observed = true
+	if err := json.Unmarshal(data, &response); err != nil {
+		t.Fatalf("decode mismatched runtime observation: %v", err)
+	}
+	if response.Observed {
+		t.Fatalf("mismatched adapter unexpectedly observed: %+v", response)
+	}
+
+	status, data = ts.request(t, http.MethodGet, "/api/v1/agent-runtime-observation?agent=runtime-observer&adapter=hermes-hooks&since="+now.Add(time.Minute).Format(time.RFC3339Nano), connected.Token, "", nil)
+	if status != http.StatusOK {
+		t.Fatalf("stale runtime observation status = %d, body = %s", status, data)
+	}
+	response.Observed = true
+	if err := json.Unmarshal(data, &response); err != nil {
+		t.Fatalf("decode stale runtime observation: %v", err)
+	}
+	if response.Observed {
+		t.Fatalf("stale event unexpectedly observed: %+v", response)
+	}
+
+	status, data = ts.request(t, http.MethodGet, "/api/v1/agent-runtime-observation?agent=runtime-observer&adapter=hermes-hooks&session=wrong-session&since="+now.Add(-time.Minute).Format(time.RFC3339Nano), connected.Token, "", nil)
+	if status != http.StatusOK {
+		t.Fatalf("wrong-session runtime observation status = %d, body = %s", status, data)
+	}
+	response.Observed = true
+	if err := json.Unmarshal(data, &response); err != nil {
+		t.Fatalf("decode wrong-session runtime observation: %v", err)
+	}
+	if response.Observed {
+		t.Fatalf("wrong-session event unexpectedly observed: %+v", response)
+	}
+}
+
+func TestServiceShutdownRequiresOwnershipTokenAndClosesSignal(t *testing.T) {
+	base := newTestServer(t)
+	apiServer := NewWithServiceToken(base.store, nil, "http://127.0.0.1:8787", "owner-token")
+	server := httptest.NewServer(apiServer.Handler())
+	defer server.Close()
+
+	request, err := http.NewRequest(http.MethodPost, server.URL+"/api/v1/service/shutdown", nil)
+	if err != nil {
+		t.Fatalf("new shutdown request: %v", err)
+	}
+	request.Header.Set("X-Shendu-Service-Token", "wrong")
+	response, err := server.Client().Do(request)
+	if err != nil {
+		t.Fatalf("wrong token shutdown: %v", err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("wrong token status = %d, want 401", response.StatusCode)
+	}
+	select {
+	case <-apiServer.ShutdownRequested():
+		t.Fatal("wrong token closed shutdown signal")
+	default:
+	}
+
+	request, _ = http.NewRequest(http.MethodPost, server.URL+"/api/v1/service/shutdown", nil)
+	request.Header.Set("X-Shendu-Service-Token", "owner-token")
+	response, err = server.Client().Do(request)
+	if err != nil {
+		t.Fatalf("owner shutdown: %v", err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusAccepted {
+		t.Fatalf("owner token status = %d, want 202", response.StatusCode)
+	}
+	select {
+	case <-apiServer.ShutdownRequested():
+	case <-time.After(time.Second):
+		t.Fatal("owner token did not close shutdown signal")
 	}
 }

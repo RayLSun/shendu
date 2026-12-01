@@ -64,6 +64,21 @@ func (c *Client) SendAgentEvent(ctx context.Context, event model.AgentEvent) (mo
 	return result, err
 }
 
+func (c *Client) GetAgentRuntimeObservation(ctx context.Context, agentName, adapterName, sessionID string, since time.Time) (model.AgentRuntimeObservation, error) {
+	var result model.AgentRuntimeObservation
+	query := url.Values{}
+	query.Set("agent", strings.TrimSpace(agentName))
+	query.Set("adapter", strings.TrimSpace(adapterName))
+	if strings.TrimSpace(sessionID) != "" {
+		query.Set("session", strings.TrimSpace(sessionID))
+	}
+	if !since.IsZero() {
+		query.Set("since", since.UTC().Format(time.RFC3339Nano))
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/agent-runtime-observation?"+query.Encode(), nil, &result)
+	return result, err
+}
+
 func (c *Client) LinkProject(ctx context.Context, request model.ProjectLinkRequest) (model.ProjectLink, error) {
 	var result model.ProjectLink
 	err := c.doJSON(ctx, http.MethodPost, "/api/v1/project-links", request, &result)

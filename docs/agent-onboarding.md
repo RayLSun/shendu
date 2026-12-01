@@ -67,10 +67,10 @@ make build
 /absolute/path/to/shendu init --auto
 ```
 
-如果宿主支持技能安装，可以先安装初始化技能：
+如果 `init` 已确认 Agent 和技能目录，再安装对应技能：
 
 ```bash
-/absolute/path/to/shendu skill install --agent codex
+/absolute/path/to/shendu skill install --agent <detected-agent>
 ```
 
 未知 Agent 使用：
@@ -89,22 +89,38 @@ make build
 6. 自动选择当前最高可靠的 A/B/C 级别；
 7. 通过标准事件入口写入一个 `session.started` 测试事件，验证认证和写路径；
 8. 安装 Adapter，或输出准确的降级说明；
-9. 运行 doctor，并返回 `ready`、`restart_required`、`trust_required`、`identity_required`、`manual_mcp_required` 或 `wrapped_process_required` 状态。
+9. 分成 `identity_status`、`transport_modes`、`verification` 和 MCP 阶段报告；最终状态可为 `ready`、`restart_required`、`trust_required`、`verification_required`、`identity_required`、`manual_mcp_required` 或 `wrapped_process_required`。
 
 安全边界：
 
-- `--dry-run` 不写配置、不申请凭证、不发送真实业务事件；
+- `--dry-run` 不写神都配置、不申请凭证、不发送真实业务事件，并跳过可能写宿主日志/state 的 Codex app-server trust 探测；未执行的验证标为 deferred，而不是支持/不支持；
 - 服务不可达、凭证无效或事件写路径失败时，不留下指向黑洞的 Agent 配置；
 - 安装是最后一步，测试失败不会先修改 Agent 配置；
 - 测试事件使用 `session.started`，只建立会话记录，不创建建筑或房间。
 
 `attach --auto` 仍然保留为底层能力探测和安装入口；`connect` 保留为底层凭证命令。普通使用不需要直接调用它们。
 
+### 身份、runtime 与证据
+
+以下概念必须分开：
+
+- **宿主身份**：来自显式 `--agent`/`SHENDU_AGENT` 或非空环境线索；多品牌冲突返回 ambiguity，不按固定优先级静默选择；
+- **当前 runtime**：实际可执行文件候选；显式 `--executable` 优先，但不是能力证明；
+- **候选发现**：PATH、App bundle、DSH 安装目录等只产生候选；
+- **能力探测**：版本、help、features、hooks 管理命令必须实际成功；
+- **运行时验收**：只有匹配 agent+adapter（能从环境推导出 session 时还必须匹配 session）的新鲜生命周期事件才可用于 ready。`runtime_observed=true` 但 `runtime_session_matched=false` 仍保持 `verification_required`。
+
+每个证据新增 `attempted/stage/reason/candidate_source`。`available=false` 不再混同“未尝试”“候选不存在”“执行失败”“help 不支持”和“支持但未验证”。`attach-probe` 只证明认证和写路径，不能解锁 hooks 运行时验收。
+
+### `verification_required`
+
+配置存在、trusted 或 attach-probe 成功之后，如果还没有匹配的新鲜 runtime event，`init` 返回 `verification_required`。下一步是在全新的 Agent 会话中完成一次真实任务，收到匹配 `agent + adapter` 的事件后再运行 `shendu init --auto --json`；不要为了刷新状态反复 init。
+
 ## 4. A/B/C 能力分级
 
 | 级别 | 能力 | 记录方式 | 当前状态 |
 |---|---|---|---|
-| A | 原生生命周期 hooks | Adapter 解析 hooks 并转换为标准事件 | Hermes 已验证；Codex 当前实测运行时 `0.171.0-alpha.13` |
+| A | 原生生命周期 hooks | Adapter 解析 hooks 并转换为标准事件 | Hermes 需版本+hooks 管理契约；Codex 需无 runtime ambiguity、版本门槛、features 和 trusted；当前实测 Codex `0.171.0-alpha.13` |
 | B | 进程包装器 | `shendu run --agent NAME --name DISPLAY -- <command>` | Generic、DeepSeek、WorkBuddy 默认路径 |
 | C | MCP、CLI、REST 主动上报 | Agent 主动调用 `agent_event` 或任务工具 | 旧 Codex 运行时及其他主动接口宿主 |
 
@@ -125,7 +141,7 @@ make build
 
 ### Hermes hooks
 
-当前安装的生命周期 hook：
+Hermes A 级要求 `hermes --version` 成功且 `hermes hooks --help` 展示可用的 hook 管理契约。仅存在 executable 或 `HERMES_*` 环境变量只产生候选，不承诺 A。当前安装的生命周期 hook：
 
 ```text
 on_session_start -> session.started
@@ -150,14 +166,21 @@ hermes --accept-hooks chat
 
 ### Codex 生命周期 hooks
 
-Codex 的 A 级能力判定需要两类能力证据：
+Codex 的 A 级能力判定需要：
 
-1. 当前运行版本属于运行时验证范围；
-2. `codex features list` 显示 hooks 可用。
+1. 当前 runtime 候选没有多路径 ambiguity，或用户显式提供了 `--executable`；
+2. 当前运行版本属于运行时验证范围；
+3. `codex features list` 显示 hooks 可用。
+
+如果 PATH 与 ChatGPT.app 提供不同 executable，神都不会用 App bundle 的版本覆盖 PATH 运行时；报告 ambiguity 并等待显式选择。
 
 判定后，安装的 hooks 还必须通过 Codex 官方 app-server 的 `hooks/list` 确认为 trusted，并在全新会话中实际产生生命周期事件。trusted 是运行前置条件，不是 A 级分类门槛。
 
-当前已验证运行时为 `codex-cli 0.171.0-alpha.13`；精确兼容门槛以 `internal/adapter/capability.go` 为准。`codex-cli 0.139.0` 虽然曾报告 hooks stable，但普通会话没有实际执行用户生命周期 hooks，因此不能据此宣称 A 级。
+当前已验证运行时为 `codex-cli 0.171.0-alpha.13`；精确兼容门槛以 `internal/adapter/capability.go` 为准。`codex-cli 0.139.0` 虽然曾报告 hooks stable，但普通会话没有实际执行用户生命周期 hooks，因此不能据此宣称 A 级。多候选或 runtime 不确定时使用：
+
+```bash
+./bin/shendu init --auto --agent codex --kind codex --executable /absolute/path/to/codex
+```
 
 神都安装的生命周期映射：
 
@@ -174,7 +197,7 @@ SessionEnd        -> session.ended
 - **已信任**：Codex 的官方 hook 清单显示 trusted；
 - **已运行时验证**：在全新 Codex 会话中实际产生生命周期事件。
 
-当前已打开的会话不会热加载新 hooks。配置或更新后必须新建 Codex 会话，并在 Codex 内审查批准。不要手工伪造 hook hash；Codex 才是信任状态的权威来源。
+当前已打开的会话不会热加载新 hooks。配置或更新后必须新建 Codex 会话，并在 Codex 内审查批准。不要手工伪造 hook hash；Codex 才是信任状态的权威来源。trusted 之后仍需 `runtime_observed=true` 才能返回 ready。
 
 运行时，`SessionStart` 只建立 AgentSession，第一条用户 Prompt 才创建或复用 Task 并创建 Execution。hooks 只记录生命周期和有限摘要，不会自动生成语义检查点、决策或交接包。
 
@@ -522,7 +545,20 @@ Workspace JSON 包含结构化任务数据、ProjectLink、AgentSession、AgentE
 
 SQLite 备份同样不包含 `attachments/` 和 `transcripts/`；必须另行备份这两个目录。
 
-## 13. 当前限制
+## 13. 服务与发布边界
+
+自动启动和 service 命令只管理带 ownership 文件的实例。`/healthz` 必须返回 `service=shendu`、`local_only=true` 和兼容的 `protocol_version`；错误服务 200、legacy health、旧协议和未知端口占用会给出不同诊断，且不会 kill 任意 PID。
+
+```bash
+./bin/shendu service status --json
+./bin/shendu service start
+./bin/shendu service stop
+./bin/shendu service restart
+```
+
+本地发布候选可通过 `make matrix`、`make package` 生成带 Web 资源的 macOS/Linux/Windows 包与 checksum；CI 在临时 HOME 中验证首命令、dry-run 和 Web 资源。public release、真实 Windows 实机、真实 DSH MCP 调用和真实新宿主端到端会话仍需单独验收，不能因本地 build 通过而宣称已经发布或所有宿主已接入。
+
+## 14. 当前限制
 
 - 只支持同机 Agent；
 - 本地版不提供 VPS、公网域名、反向代理或远程访问；

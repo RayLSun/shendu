@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -22,10 +23,14 @@ const (
 // Evidence is one verifiable signal used to choose an attachment level. A
 // product name alone is never evidence of a lifecycle integration.
 type Evidence struct {
-	Capability string `json:"capability"`
-	Available  bool   `json:"available"`
-	Source     string `json:"source"`
-	Detail     string `json:"detail,omitempty"`
+	Capability      string `json:"capability"`
+	Available       bool   `json:"available"`
+	Source          string `json:"source"`
+	Detail          string `json:"detail,omitempty"`
+	Attempted       bool   `json:"attempted"`
+	Stage           string `json:"stage,omitempty"`
+	Reason          string `json:"reason,omitempty"`
+	CandidateSource string `json:"candidate_source,omitempty"`
 }
 
 // Detection is the capability report produced by `shendu attach --auto`.
@@ -33,74 +38,132 @@ type Evidence struct {
 type Detection struct {
 	AgentName         string     `json:"agent_name"`
 	Kind              string     `json:"kind"`
+	IdentityStatus    string     `json:"identity_status,omitempty"`
 	AgentVersion      string     `json:"agent_version,omitempty"`
+	RuntimeExecutable string     `json:"runtime_executable,omitempty"`
+	RuntimeSource     string     `json:"runtime_source,omitempty"`
 	Level             Level      `json:"level"`
 	Adapter           string     `json:"adapter"`
 	AutoInstall       bool       `json:"auto_install"`
+	TransportModes    []string   `json:"transport_modes,omitempty"`
 	Evidence          []Evidence `json:"evidence"`
 	Capabilities      []string   `json:"capabilities"`
 	AutoCoveredEvents []string   `json:"auto_covered_events"`
 	UnsupportedParts  []string   `json:"unsupported_parts"`
 	ConfigPaths       []string   `json:"config_paths,omitempty"`
 	Warnings          []string   `json:"warnings,omitempty"`
+	Ambiguities       []string   `json:"ambiguities,omitempty"`
 	Instructions      []string   `json:"instructions,omitempty"`
 }
 
 var commandProbeTimeout = 2 * time.Second
+var capabilityProbeTimeout = 6 * time.Second
+
+// DetectionOptions carries explicit user intent. Explicit values select what to
+// inspect, but never become capability evidence until the corresponding probe
+// succeeds.
+type DetectionOptions struct {
+	ExplicitExecutable string
+	IdentityStatus     string
+	Ambiguities        []string
+	DryRun             bool
+}
 
 type capabilitySignals struct {
-	BinaryPath           string
-	BinarySource         string
-	Version              string
-	VersionError         string
-	MCPCLI               bool
-	MCPCLIDetail         string
-	CodexHooks           bool
-	CodexHooksDetail     string
-	CodexHookTrust       bool
-	CodexHookTrustDetail string
-	HermesRuntime        bool
-	CodexRuntime         bool
-	GenericRuntime       bool
-	ProbeCommandErr      string
+	BinaryPath            string
+	BinarySource          string
+	CandidateSource       string
+	ExecutableAttempted   bool
+	ExecutableReason      string
+	Version               string
+	VersionError          string
+	MCPCLI                bool
+	MCPCLIAttempted       bool
+	MCPCLIReason          string
+	MCPCLIStage           string
+	MCPCLIDetail          string
+	CodexHooks            bool
+	CodexHooksAttempted   bool
+	CodexHooksReason      string
+	CodexHooksDetail      string
+	CodexHookTrust        bool
+	CodexHookTrustAttempt bool
+	CodexHookTrustDetail  string
+	HermesHooksContract   bool
+	HermesHooksAttempted  bool
+	HermesHooksReason     string
+	HermesRuntime         bool
+	CodexRuntime          bool
+	GenericRuntime        bool
+	DSHRuntime            bool
+	RuntimeConfirmed      bool
+	Ambiguities           []string
+	ProbeCommandErr       string
+	DryRun                bool
 }
 
 func Detect(agentName, kind string) Detection {
+	return DetectWithOptions(agentName, kind, DetectionOptions{})
+}
+
+func DetectWithOptions(agentName, kind string, options DetectionOptions) Detection {
 	agentName = firstNonEmpty(agentName, "generic")
 	kind = NormalizeKind(kind, agentName)
-	return detectWithSignals(agentName, kind, probeCapabilitySignals(agentName, kind))
+	detection := detectWithSignals(agentName, kind, probeCapabilitySignalsWithOptions(agentName, kind, options))
+	detection.IdentityStatus = firstNonEmpty(options.IdentityStatus, detection.IdentityStatus)
+	for _, ambiguity := range options.Ambiguities {
+		detection.Ambiguities = appendUniqueString(detection.Ambiguities, ambiguity)
+	}
+	return detection
 }
 
 func detectWithSignals(agentName, kind string, signals capabilitySignals) Detection {
 	detection := Detection{
 		AgentName:         agentName,
 		Kind:              kind,
+		IdentityStatus:    "inferred",
 		AgentVersion:      firstOutputLine(signals.Version),
+		RuntimeExecutable: signals.BinaryPath,
+		RuntimeSource:     signals.BinarySource,
 		Evidence:          []Evidence{},
 		Capabilities:      []string{},
+		TransportModes:    []string{},
 		AutoCoveredEvents: []string{},
 		UnsupportedParts:  []string{},
+		Ambiguities:       append([]string(nil), signals.Ambiguities...),
 	}
 
 	detection.Evidence = append(detection.Evidence, Evidence{
 		Capability: "shell",
 		Available:  true,
 		Source:     "current_process",
-		Detail:     "shendu attach 由当前 Agent 的可执行环境启动，因此具备 CLI/Shell 接入路径",
+		Detail:     "shendu init 由当前 Agent 的 Shell 环境启动，因此具备 CLI/Shell 接入路径",
+		Attempted:  true,
+		Stage:      "process_probe",
+		Reason:     "shell_observed",
 	})
 	if strings.TrimSpace(signals.BinaryPath) != "" {
 		detection.Evidence = append(detection.Evidence, Evidence{
-			Capability: "executable",
-			Available:  true,
-			Source:     firstNonEmpty(signals.BinarySource, "path"),
-			Detail:     signals.BinaryPath,
+			Capability:      "executable",
+			Available:       true,
+			Source:          firstNonEmpty(signals.BinarySource, "path"),
+			Detail:          signals.BinaryPath,
+			Attempted:       true,
+			Stage:           "candidate_discovery",
+			Reason:          "executable_candidate_found",
+			CandidateSource: firstNonEmpty(signals.CandidateSource, signals.BinarySource),
 		})
 	} else {
+		reason := firstNonEmpty(signals.ExecutableReason, "no_executable_candidate")
 		detection.Evidence = append(detection.Evidence, Evidence{
-			Capability: "executable",
-			Available:  false,
-			Source:     "path",
-			Detail:     "未在 PATH 中找到当前 Agent 的可执行文件",
+			Capability:      "executable",
+			Available:       false,
+			Source:          firstNonEmpty(signals.CandidateSource, "candidate_discovery"),
+			Detail:          "未找到可执行的当前 Agent 候选；这表示候选不存在，不表示宿主不支持 MCP/hooks。",
+			Attempted:       signals.ExecutableAttempted,
+			Stage:           "candidate_absent",
+			Reason:          reason,
+			CandidateSource: signals.CandidateSource,
 		})
 	}
 
@@ -108,19 +171,34 @@ func detectWithSignals(agentName, kind string, signals capabilitySignals) Detect
 	case "hermes":
 		configPath := HermesConfigPath()
 		detection.ConfigPaths = []string{configPath}
-		hooksVerified := strings.TrimSpace(signals.BinaryPath) != "" || signals.HermesRuntime
+		hooksVerified := strings.TrimSpace(signals.BinaryPath) != "" && strings.TrimSpace(signals.Version) != "" && signals.HermesHooksContract
+		hooksReason := signals.HermesHooksReason
+		if hooksReason == "" {
+			if hooksVerified {
+				hooksReason = "hooks_contract_observed"
+			} else {
+				hooksReason = "hooks_contract_unverified"
+			}
+		}
 		detection.Evidence = append(detection.Evidence,
 			Evidence{
-				Capability: "hooks",
-				Available:  hooksVerified,
-				Source:     hermesEvidenceSource(signals),
-				Detail:     hermesEvidenceDetail(signals),
+				Capability:      "hooks",
+				Available:       hooksVerified,
+				Source:          "command_probe",
+				Detail:          hermesEvidenceDetail(signals),
+				Attempted:       signals.HermesHooksAttempted || strings.TrimSpace(signals.BinaryPath) != "",
+				Stage:           "hooks_contract",
+				Reason:          hooksReason,
+				CandidateSource: firstNonEmpty(signals.CandidateSource, signals.BinarySource),
 			},
 			Evidence{
 				Capability: "hermes_config",
 				Available:  true,
 				Source:     "filesystem",
 				Detail:     configPath,
+				Attempted:  true,
+				Stage:      "config_path_resolution",
+				Reason:     "config_path_resolved",
 			},
 		)
 		if hooksVerified {
@@ -128,6 +206,7 @@ func detectWithSignals(agentName, kind string, signals capabilitySignals) Detect
 			detection.Adapter = "hermes-hooks"
 			detection.AutoInstall = true
 			detection.Capabilities = []string{"hooks", "shell"}
+			detection.TransportModes = []string{"hooks", "manual"}
 			detection.AutoCoveredEvents = []string{
 				"session.started",
 				"turn.started",
@@ -136,9 +215,6 @@ func detectWithSignals(agentName, kind string, signals capabilitySignals) Detect
 			detection.UnsupportedParts = []string{
 				"session.ended：Hermes 当前版本的结束 hook 时机不可靠，神都不会安装该 hook",
 				"完整会话正文：只记录结构化任务摘要，完整转录仍需显式导入",
-			}
-			if signals.BinaryPath == "" {
-				detection.Warnings = append(detection.Warnings, "未在 PATH 中找到 hermes 命令；检测到 Hermes 运行环境，将安装 hooks，但请确认实际使用的 Hermes 版本支持这些 hook 名称。")
 			}
 			detection.Instructions = []string{
 				"首次使用 hooks 时需执行 `hermes --accept-hooks chat`，或设置 HERMES_ACCEPT_HOOKS=1。",
@@ -150,6 +226,7 @@ func detectWithSignals(agentName, kind string, signals capabilitySignals) Detect
 		detection.Level = LevelB
 		detection.Adapter = "process-wrapper"
 		detection.Capabilities = []string{"shell"}
+		detection.TransportModes = []string{"wrapper", "manual"}
 		detection.AutoCoveredEvents = []string{
 			"session.started",
 			"turn.started",
@@ -157,49 +234,79 @@ func detectWithSignals(agentName, kind string, signals capabilitySignals) Detect
 			"session.ended",
 		}
 		detection.UnsupportedParts = []string{
-			"Hermes 原生 hooks 未通过可执行文件或运行环境证据验证，本轮不会写入 Hermes hooks",
+			"Hermes 原生 hooks 未通过版本与 hooks 管理命令契约验证，本轮不会写入 Hermes hooks",
 			"内部每轮对话边界与完整会话正文",
 		}
-		detection.Warnings = []string{"只识别到 Hermes 名称，但没有足够的 hooks 证据；已降级为 B 级，不能声称会自动监听 Hermes 会话。"}
+		detection.Warnings = []string{"只识别到 Hermes 名称或环境，但没有通过 `hermes --version` 与 `hermes hooks --help` 契约；已安全降级为 B 级。"}
 		detection.Instructions = []string{
-			"安装或在 PATH 中暴露 hermes 后重新执行 `shendu attach --auto`，可重新探测 A 级 hooks。",
+			"修复或安装可执行的 Hermes CLI 后重新执行 `shendu init --auto --agent hermes --kind hermes`。",
 			"临时可使用 `shendu run --agent " + agentName + " --name \"显示名称\" -- <hermes-command>` 记录进程生命周期。",
 		}
 		return detection
 
 	case "codex":
 		detection.ConfigPaths = []string{CodexHooksPath()}
+		mcpReason := firstNonEmpty(signals.MCPCLIReason, "not_attempted")
+		if signals.MCPCLI && signals.MCPCLIReason == "" {
+			mcpReason = "mcp_cli_observed"
+		}
 		detection.Evidence = append(detection.Evidence,
 			Evidence{
 				Capability: "codex_runtime",
 				Available:  signals.CodexRuntime,
 				Source:     "environment",
 				Detail:     runtimeEvidenceDetail(signals.CodexRuntime, "CODEX_HOME/CODEX_SESSION_ID/CODEX_THREAD_ID"),
+				Attempted:  true,
+				Stage:      "environment_probe",
+				Reason:     boolReason(signals.CodexRuntime, "runtime_signal_observed", "runtime_signal_absent"),
 			},
 			Evidence{
-				Capability: "mcp_cli",
-				Available:  signals.MCPCLI,
-				Source:     "command_probe",
-				Detail:     firstNonEmpty(signals.MCPCLIDetail, "codex mcp --help 未通过"),
+				Capability:      "mcp_cli",
+				Available:       signals.MCPCLI,
+				Source:          "command_probe",
+				Detail:          firstNonEmpty(signals.MCPCLIDetail, "codex mcp --help 未通过"),
+				Attempted:       signals.MCPCLIAttempted,
+				Stage:           firstNonEmpty(signals.MCPCLIStage, "mcp_help"),
+				Reason:          mcpReason,
+				CandidateSource: firstNonEmpty(signals.CandidateSource, signals.BinarySource),
 			},
 			Evidence{
-				Capability: "hooks",
-				Available:  signals.CodexHooks,
-				Source:     "command_probe",
-				Detail:     firstNonEmpty(signals.CodexHooksDetail, "codex features list 未确认 hooks stable=true"),
+				Capability:      "hooks",
+				Available:       signals.CodexHooks,
+				Source:          "command_probe",
+				Detail:          firstNonEmpty(signals.CodexHooksDetail, "codex features list 未确认 hooks stable=true"),
+				Attempted:       signals.CodexHooksAttempted,
+				Stage:           "feature_probe",
+				Reason:          firstNonEmpty(signals.CodexHooksReason, boolReason(signals.CodexHooks, "hooks_capability_observed", "hooks_capability_unverified")),
+				CandidateSource: firstNonEmpty(signals.CandidateSource, signals.BinarySource),
 			},
 			Evidence{
 				Capability: "hooks_trust",
 				Available:  signals.CodexHookTrust,
 				Source:     "codex_app_server",
 				Detail:     firstNonEmpty(signals.CodexHookTrustDetail, "未能读取 Codex hooks/list"),
+				Attempted:  signals.CodexHookTrustAttempt,
+				Stage:      "hooks_trust_probe",
+				Reason:     firstNonEmpty(boolReason(signals.CodexHookTrustAttempt, "trust_probe_attempted", "deferred"), "deferred"),
 			},
 		)
-		if signals.CodexHooks {
+		hooksInstallable := signals.CodexHooks && signals.RuntimeConfirmed
+		if strings.TrimSpace(signals.BinaryPath) != "" {
+			detection.RuntimeExecutable = signals.BinaryPath
+			detection.RuntimeSource = signals.BinarySource
+		}
+		if hooksInstallable {
 			detection.Level = LevelA
 			detection.Adapter = "codex-hooks"
 			detection.AutoInstall = true
 			detection.Capabilities = []string{"hooks", "shell"}
+			if signals.MCPCLI {
+				detection.Capabilities = []string{"hooks", "mcp", "shell"}
+			}
+			detection.TransportModes = []string{"hooks", "manual"}
+			if signals.MCPCLI {
+				detection.TransportModes = append(detection.TransportModes, "mcp")
+			}
 			detection.AutoCoveredEvents = []string{
 				"session.started",
 				"turn.started",
@@ -211,7 +318,7 @@ func detectWithSignals(agentName, kind string, signals capabilitySignals) Detect
 				"当前已运行会话不会热加载新 hooks；初始化后必须新建 Codex 会话",
 			}
 			detection.Instructions = []string{
-				"attach 会安全合并 `~/.codex/hooks.json`，只管理带 `--managed-by shendu` 的 handlers。",
+				"init 会安全合并 `~/.codex/hooks.json`，只管理带 `--managed-by shendu` 的 handlers。",
 				"安装后必须新建 Codex 会话，并在 Codex 中审查并批准神都 hooks。",
 				"批准后，SessionStart 只建立会话；第一条用户消息才会创建或复用任务楼并创建执行房间。",
 			}
@@ -224,19 +331,29 @@ func detectWithSignals(agentName, kind string, signals capabilitySignals) Detect
 		detection.Level = LevelC
 		detection.Adapter = "codex-mcp"
 		detection.Capabilities = []string{"shell"}
+		if signals.MCPCLI {
+			detection.Capabilities = []string{"mcp", "shell"}
+		}
+		detection.TransportModes = []string{"manual"}
+		if signals.MCPCLI {
+			detection.TransportModes = append(detection.TransportModes, "mcp")
+		}
 		detection.AutoCoveredEvents = []string{}
 		detection.UnsupportedParts = []string{
-			"未通过 `codex features list` 确认 hooks stable=true，attach 不会修改 Codex hooks",
+			"未同时确认当前 runtime 与 hooks stable 门槛，init 不会修改 Codex hooks",
 			"不会自动捕获 Codex 会话或对话轮次；必须由 Agent 主动调用 MCP/CLI/REST",
 			"完整会话正文仍需显式导入",
 		}
 		detection.Warnings = []string{
-			"当前 Codex hooks 能力未经证据确认，已安全降级为 C 级。",
+			"当前 Codex hooks 能力或当前运行时身份未经证据确认，已安全降级为 C 级。",
 			"C 级仅提供主动上报接口，不表示 Codex 已接入或会自动同步。",
 		}
+		if len(signals.Ambiguities) > 0 {
+			detection.Warnings = append(detection.Warnings, "检测到多个 Codex runtime 候选；没有静默用另一个 App bundle 冒充当前会话。")
+		}
 		detection.Instructions = []string{
-			"升级 Codex 后重新运行 `shendu attach --auto --agent " + agentName + " --kind codex`。",
-			"在 hooks 能力确认前，可手动使用神都 CLI/REST/MCP 主动记录任务状态。",
+			"如果已在 Codex 宿主中确认当前可执行文件，可重试 `shendu init --auto --agent codex --kind codex --executable /absolute/path/to/codex`。",
+			"在 hooks 能力确认前，可注册并实际调用神都 MCP，或手动使用 CLI/REST 主动记录任务状态。",
 		}
 		return detection
 
@@ -244,6 +361,7 @@ func detectWithSignals(agentName, kind string, signals capabilitySignals) Detect
 		detection.Adapter = "process-wrapper"
 		detection.Level = LevelB
 		detection.Capabilities = []string{"shell"}
+		detection.TransportModes = []string{"wrapper", "manual"}
 		detection.AutoCoveredEvents = []string{
 			"session.started",
 			"turn.started",
@@ -254,127 +372,391 @@ func detectWithSignals(agentName, kind string, signals capabilitySignals) Detect
 			"只能覆盖 shendu run 包装的进程开始和结束，不能自动拆分 Agent 内部每轮对话",
 			"完整会话正文仍需显式导入",
 		}
+		nativeMCPReason := firstNonEmpty(signals.MCPCLIReason, "not_attempted")
+		if strings.TrimSpace(signals.BinaryPath) == "" && !signals.MCPCLIAttempted {
+			nativeMCPReason = "no_executable_candidate"
+		}
+		if signals.MCPCLI && signals.MCPCLIReason == "" {
+			nativeMCPReason = "mcp_cli_observed"
+		}
 		detection.Evidence = append(detection.Evidence, Evidence{
-			Capability: "native_mcp",
-			Available:  signals.MCPCLI,
-			Source:     "command_probe",
-			Detail:     firstNonEmpty(signals.MCPCLIDetail, "未探测到可执行的 `<agent> mcp --help`"),
+			Capability:      "native_mcp",
+			Available:       signals.MCPCLI,
+			Source:          "command_probe",
+			Detail:          firstNonEmpty(signals.MCPCLIDetail, "未找到可执行候选，因此未尝试 MCP help"),
+			Attempted:       signals.MCPCLIAttempted,
+			Stage:           firstNonEmpty(signals.MCPCLIStage, "candidate_absent"),
+			Reason:          nativeMCPReason,
+			CandidateSource: firstNonEmpty(signals.CandidateSource, signals.BinarySource),
 		})
 		if signals.MCPCLI {
 			detection.Level = LevelC
 			detection.Adapter = "agent-mcp-manual"
 			detection.Capabilities = []string{"mcp", "shell"}
+			detection.TransportModes = []string{"mcp", "manual"}
 			detection.AutoCoveredEvents = []string{}
 			detection.UnsupportedParts = []string{
-				"已探测到 Agent 提供 MCP 命令，但未知宿主的配置格式，attach 不会冒险修改其配置",
+				"已探测到 Agent 提供 MCP 命令，但未知宿主的配置格式，init 不会冒险修改其配置",
 				"MCP 工具存在不等于 Agent 会自动调用，也不等于已自动捕获会话",
 				"完整会话正文仍需显式导入",
 			}
 			detection.Warnings = []string{"原生 MCP 仅证明工具接口存在；仍需在 Agent 中注册并实际调用 `shendu mcp`，神都才会收到事件。"}
 			detection.Instructions = []string{
 				"在该 Agent 的 MCP 配置中手动注册：`<绝对路径>/shendu mcp --agent " + agentName + "`。",
-				"确认工具调用成功后，再使用 `shendu doctor --agent " + agentName + "` 检查服务、凭证和认证状态。",
+				"确认 MCP initialize、tools/list 和一次 tools/call 成功后，再使用 `shendu doctor --agent " + agentName + "` 检查服务、凭证和认证状态。",
 			}
 			return detection
 		}
 
-		if signals.GenericRuntime {
+		if signals.GenericRuntime || signals.DSHRuntime {
+			detail := "检测到当前 Agent 的运行环境线索，但没有据此推断 MCP 或 hooks 能力"
+			if signals.DSHRuntime {
+				detail = "检测到 DSH_* 运行线索；DSH_NODE_EXECUTABLE 只作 runtime 线索，不能证明 harness CLI 或 MCP"
+			}
 			detection.Evidence = append(detection.Evidence, Evidence{
 				Capability: "agent_runtime",
 				Available:  true,
 				Source:     "environment",
-				Detail:     "检测到当前 Agent 的运行环境变量，但没有据此推断 MCP 或 hooks 能力",
+				Detail:     detail,
+				Attempted:  true,
+				Stage:      "environment_probe",
+				Reason:     "runtime_signal_observed",
 			})
 		}
 		detection.Warnings = []string{
-			"未发现可安全安装的原生生命周期 hooks；attach 只能确认 Shell 能力并输出 B 级包装路径。",
+			"未发现可安全安装的原生生命周期 hooks；init 只能确认 Shell 能力并输出 B 级包装路径。",
 			"Generic/DeepSeek/WorkBuddy 默认保持 B；只有真实可执行的 MCP 命令探测通过时才会升级为 C。",
+		}
+		if signals.DSHRuntime {
+			detection.Warnings = append(detection.Warnings, "DSH 的空缺是“MCP 契约尚未证实”，不是“DSH 不支持 MCP”；当前只提供合法 B/CLI/REST 路径。")
 		}
 		detection.Instructions = []string{
 			"使用 `shendu run --agent " + agentName + " --name \"显示名称\" -- <agent-command>` 启动 Agent，以记录进程生命周期。",
-			"如果该 Agent 原生支持 MCP，可在其配置中手动注册 `shendu mcp --agent " + agentName + "`。",
+			"如果该 Agent 原生支持 MCP，可在其配置中手动注册 `shendu mcp --agent " + agentName + "`，并分别验证 initialize、tools/list、tools/call。",
 		}
 		return detection
 	}
 }
 
 func probeCapabilitySignals(agentName, kind string) capabilitySignals {
+	return probeCapabilitySignalsWithOptions(agentName, kind, DetectionOptions{})
+}
+
+func probeCapabilitySignalsWithOptions(agentName, kind string, options DetectionOptions) capabilitySignals {
 	signals := capabilitySignals{
 		HermesRuntime:  hasAnyEnv("HERMES_SESSION_ID", "HERMES_HOME", "HERMES_PROFILE"),
 		CodexRuntime:   hasAnyEnv("CODEX_HOME", "CODEX_SESSION_ID", "CODEX_THREAD_ID"),
 		GenericRuntime: hasAnyEnv("DEEPSEEK_HOME", "DEEPSEEK_SESSION_ID", "WORKBUDDY_HOME", "WORKBUDDY_SESSION_ID"),
+		DSHRuntime:     hasAnyEnv("DSH_INSTALL_DIR", "DSH_NODE_EXECUTABLE", "DSH_HOME", "DSH_PROFILE"),
+		DryRun:         options.DryRun,
 	}
 
-	binaryNames := []string{}
-	switch kind {
-	case "hermes":
-		binaryNames = []string{"hermes"}
-	case "codex":
-		binaryNames = []string{"codex"}
-	case "deepseek":
-		binaryNames = []string{"deepseek", agentName}
-	case "workbuddy":
-		binaryNames = []string{"workbuddy", agentName}
-	default:
-		binaryNames = []string{agentName}
-	}
-	path, source := findExecutable(binaryNames...)
-	signals.BinaryPath = path
-	signals.BinarySource = source
-	if path == "" {
+	candidates, executableAmbiguity := capabilityExecutableCandidates(agentName, kind, options.ExplicitExecutable)
+	signals.Ambiguities = append(signals.Ambiguities, executableAmbiguity...)
+	if len(candidates) == 0 {
+		if len(executableAmbiguity) > 0 {
+			signals.CandidateSource = "explicit"
+			signals.ExecutableAttempted = true
+			signals.ExecutableReason = "explicit_executable_not_found"
+			signals.MCPCLIStage = "candidate_invalid"
+			signals.MCPCLIReason = "not_attempted_invalid_executable"
+			signals.CodexHooksReason = "not_attempted_invalid_executable"
+			return signals
+		}
+		signals.CandidateSource = candidateSourceHint(agentName, kind)
+		signals.ExecutableAttempted = false
+		signals.ExecutableReason = "no_executable_candidate"
+		signals.MCPCLIStage = "candidate_absent"
+		signals.MCPCLIReason = "not_attempted_no_candidate"
+		signals.CodexHooksReason = "not_attempted_no_candidate"
 		return signals
 	}
-	if version, err := probeCommand(path, "--version"); err != nil {
+
+	selected := candidates[0]
+	signals.BinaryPath = selected.Path
+	signals.BinarySource = selected.Source
+	signals.CandidateSource = joinCandidateSources(candidates)
+	signals.ExecutableAttempted = true
+	signals.RuntimeConfirmed = runtimeCandidateConfirmed(kind, candidates, selected)
+
+	ctx, cancel := context.WithTimeout(context.Background(), capabilityProbeTimeout)
+	defer cancel()
+
+	if version, err := probeCommandContext(ctx, selected.Path, "--version"); err != nil {
 		signals.VersionError = err.Error()
 	} else {
-		signals.Version = version
+		signals.Version = strings.TrimSpace(version)
 	}
 
-	if kind == "codex" && !codexHookRuntimeVerified(signals.Version) {
-		if fallbackPath, fallbackSource := findKnownCodexRuntime(); fallbackPath != "" && fallbackPath != path {
-			if fallbackVersion, err := probeCommand(fallbackPath, "--version"); err == nil && codexHookRuntimeVerified(fallbackVersion) {
-				path = fallbackPath
-				source = fallbackSource
-				signals.BinaryPath = path
-				signals.BinarySource = source
-				signals.Version = fallbackVersion
-				signals.VersionError = ""
-			}
-		}
-	}
-
+	path := selected.Path
 	switch kind {
 	case "codex", "deepseek", "workbuddy", "generic":
-		output, err := probeCommand(path, "mcp", "--help")
+		signals.MCPCLIAttempted = true
+		signals.MCPCLIStage = "mcp_help"
+		output, err := probeCommandContext(ctx, path, "mcp", "--help")
 		looksLikeMCP := isMCPManagementHelp(output)
-		if err == nil && looksLikeMCP {
+		switch {
+		case err == nil && looksLikeMCP:
 			signals.MCPCLI = true
+			signals.MCPCLIReason = "mcp_cli_observed"
 			signals.MCPCLIDetail = fmt.Sprintf("%s mcp --help 可执行: %s", path, firstOutputLine(output))
-		} else if err != nil {
+		case err != nil:
+			signals.MCPCLIReason = "execution_failed"
 			signals.ProbeCommandErr = err.Error()
-			if looksLikeMCP {
-				signals.MCPCLIDetail = fmt.Sprintf("%s mcp --help 返回非零退出码，但有 MCP 帮助输出: %s", path, firstOutputLine(output))
+			detail := fmt.Sprintf("%s mcp --help 执行失败: %s", path, firstOutputLine(output))
+			if strings.TrimSpace(output) == "" {
+				detail = fmt.Sprintf("%s mcp --help 执行失败: %v", path, err)
 			}
-		} else {
-			signals.MCPCLIDetail = fmt.Sprintf("%s mcp --help 未返回 MCP 能力信息", path)
+			signals.MCPCLIDetail = detail
+		default:
+			signals.MCPCLIReason = "unsupported_help"
+			signals.MCPCLIDetail = fmt.Sprintf("%s mcp --help 成功但未返回 MCP 管理命令形状: %s", path, firstOutputLine(output))
 		}
 	}
 	if kind == "codex" {
-		output, err := probeCommand(path, "features", "list")
-		if err == nil && codexHooksStable(output) && codexHookRuntimeVerified(signals.Version) {
-			signals.CodexHooks = true
-			signals.CodexHooksDetail = fmt.Sprintf("%s features list 可执行: hooks stable=true", path)
-			cwd, _ := os.Getwd()
-			signals.CodexHookTrust, signals.CodexHookTrustDetail = InspectCodexHookTrust(path, cwd)
-		} else if err != nil {
+		signals.CodexHooksAttempted = true
+		output, err := probeCommandContext(ctx, path, "features", "list")
+		stable := err == nil && codexHooksStable(output)
+		switch {
+		case err != nil:
+			signals.CodexHooksReason = "execution_failed"
 			signals.CodexHooksDetail = fmt.Sprintf("%s features list 失败: %v", path, err)
-		} else if codexHooksStable(output) {
+		case stable && !codexHookRuntimeVerified(signals.Version):
+			signals.CodexHooksReason = "version_unverified"
 			signals.CodexHooksDetail = fmt.Sprintf("%s 声明 hooks stable=true，但版本 %s 低于已实测支持自动执行生命周期 hooks 的最低版本 0.171.0-alpha.13", path, firstOutputLine(signals.Version))
-		} else {
+		case stable && !signals.RuntimeConfirmed:
+			signals.CodexHooksReason = "runtime_ambiguous"
+			signals.CodexHooksDetail = fmt.Sprintf("%s 声明 hooks stable=true，但当前会话 runtime 存在歧义，不能用该候选证明当前宿主能力", path)
+		case stable:
+			signals.CodexHooks = true
+			signals.CodexHooksReason = "hooks_capability_observed"
+			signals.CodexHooksDetail = fmt.Sprintf("%s features list 可执行: hooks stable=true", path)
+		default:
+			signals.CodexHooksReason = "hooks_capability_unverified"
 			signals.CodexHooksDetail = fmt.Sprintf("%s features list 未报告 hooks stable=true", path)
+		}
+		if signals.CodexHooks {
+			if options.DryRun {
+				signals.CodexHookTrustAttempt = false
+				signals.CodexHookTrustDetail = "dry-run 跳过 Codex app-server hooks trust 探测，避免宿主日志/state 副作用；信任状态延后验证"
+			} else {
+				cwd, _ := os.Getwd()
+				signals.CodexHookTrustAttempt = true
+				signals.CodexHookTrust, signals.CodexHookTrustDetail = InspectCodexHookTrust(path, cwd)
+			}
+		}
+	}
+	if kind == "hermes" {
+		signals.HermesHooksAttempted = true
+		if signals.VersionError != "" || strings.TrimSpace(signals.Version) == "" {
+			signals.HermesHooksReason = "version_probe_failed"
+		} else {
+			output, err := probeCommandContext(ctx, path, "hooks", "--help")
+			switch {
+			case err != nil:
+				signals.HermesHooksReason = "execution_failed"
+			case hermesHooksManagementHelp(output):
+				signals.HermesHooksContract = true
+				signals.HermesHooksReason = "hooks_contract_observed"
+			default:
+				signals.HermesHooksReason = "unsupported_help"
+			}
 		}
 	}
 	return signals
+}
+
+type executableCandidate struct {
+	Path   string
+	Source string
+}
+
+var knownCodexRuntimeCandidateProvider = knownCodexRuntimeCandidates
+var dshBundleLauncherProvider = dshBundleLaunchers
+
+func capabilityExecutableCandidates(agentName, kind, explicit string) ([]executableCandidate, []string) {
+	explicit = strings.TrimSpace(explicit)
+	if explicit == "" && kind == "codex" {
+		explicit = strings.TrimSpace(os.Getenv("SHENDU_CODEX_EXECUTABLE"))
+	}
+	if explicit != "" {
+		if executableFile(explicit) {
+			return []executableCandidate{{Path: explicit, Source: "explicit"}}, nil
+		}
+		return nil, []string{fmt.Sprintf("显式 executable 不存在或不可执行: %s", explicit)}
+	}
+
+	switch kind {
+	case "codex":
+		candidates := executableCandidatesFromNames("codex")
+		candidates = append(candidates, knownCodexRuntimeCandidateProvider()...)
+		candidates = uniqueCandidates(candidates)
+		if len(candidates) > 1 {
+			locations := make([]string, 0, len(candidates))
+			for _, candidate := range candidates {
+				locations = append(locations, candidate.Source+"="+candidate.Path)
+			}
+			return candidates, []string{"检测到多个 Codex runtime 候选，当前会话身份不确定: " + strings.Join(locations, "; ") + "；请用 --executable 明确选择当前宿主路径"}
+		}
+		return candidates, nil
+	case "hermes":
+		return executableCandidatesFromNames("hermes"), nil
+	case "deepseek":
+		return dshCandidatesWithAmbiguity(agentName)
+	case "workbuddy":
+		return executableCandidatesFromNames("workbuddy", agentName), nil
+	default:
+		if isDSHIdentity(agentName) || hasAnyEnv("DSH_INSTALL_DIR", "DSH_NODE_EXECUTABLE", "DSH_HOME", "DSH_PROFILE") {
+			return dshCandidatesWithAmbiguity(agentName)
+		}
+		return executableCandidatesFromNames(agentName), nil
+	}
+}
+
+func executableCandidatesFromNames(names ...string) []executableCandidate {
+	path, source := findExecutable(names...)
+	if path == "" {
+		return nil
+	}
+	return []executableCandidate{{Path: path, Source: source}}
+}
+
+func knownCodexRuntimeCandidates() []executableCandidate {
+	if runtime.GOOS != "darwin" {
+		return nil
+	}
+	candidates := []executableCandidate{}
+	for _, candidate := range []string{
+		"/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+		filepath.Join(os.Getenv("HOME"), "Applications", "ChatGPT.app", "Contents", "Resources", "codex-cli", "CodexCLI.app", "Contents", "MacOS", "codex"),
+	} {
+		if executableFile(candidate) {
+			candidates = append(candidates, executableCandidate{Path: candidate, Source: "ChatGPT.app"})
+		}
+	}
+	return candidates
+}
+
+func dshCandidatesWithAmbiguity(agentName string) ([]executableCandidate, []string) {
+	candidates := dshExecutableCandidates(agentName)
+	if len(candidates) > 1 {
+		locations := make([]string, 0, len(candidates))
+		for _, candidate := range candidates {
+			locations = append(locations, candidate.Source+"="+candidate.Path)
+		}
+		return candidates, []string{"检测到多个 DSH launcher 候选，当前 harness runtime 不确定: " + strings.Join(locations, "; ") + "；如需绑定当前宿主，请使用 --executable。"}
+	}
+	return candidates, nil
+}
+
+func dshExecutableCandidates(agentName string) []executableCandidate {
+	candidates := executableCandidatesFromNames("dsh")
+	installDir := strings.TrimSpace(os.Getenv("DSH_INSTALL_DIR"))
+	if installDir != "" {
+		if executableFile(installDir) {
+			candidates = append([]executableCandidate{{Path: installDir, Source: "DSH_INSTALL_DIR"}}, candidates...)
+		} else if info, err := os.Stat(installDir); err == nil && info.IsDir() {
+			shapes := []string{
+				filepath.Join(installDir, "dsh"),
+				filepath.Join(installDir, "runtime", "cli", "bin", "dsh"),
+				filepath.Join(installDir, "Contents", "Resources", "runtime", "cli", "bin", "dsh"),
+			}
+			for _, shape := range shapes {
+				if executableFile(shape) {
+					candidates = append([]executableCandidate{{Path: shape, Source: "DSH_INSTALL_DIR"}}, candidates...)
+					break
+				}
+			}
+		}
+	}
+	candidates = append(candidates, dshBundleLauncherProvider()...)
+	// DSH_NODE_EXECUTABLE is deliberately runtime evidence only. It is never
+	// promoted to the harness CLI or executed to infer MCP capabilities.
+	return uniqueCandidates(candidates)
+}
+
+func dshBundleLaunchers() []executableCandidate {
+	if runtime.GOOS != "darwin" {
+		return nil
+	}
+	bundleLauncher := "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"
+	if executableFile(bundleLauncher) {
+		return []executableCandidate{{Path: bundleLauncher, Source: "DeepSeek Harness.app"}}
+	}
+	return nil
+}
+
+func uniqueCandidates(candidates []executableCandidate) []executableCandidate {
+	seen := map[string]struct{}{}
+	result := make([]executableCandidate, 0, len(candidates))
+	for _, candidate := range candidates {
+		candidate.Path = strings.TrimSpace(candidate.Path)
+		if candidate.Path == "" {
+			continue
+		}
+		key := filepath.Clean(candidate.Path)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		result = append(result, candidate)
+	}
+	return result
+}
+
+func executableFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir() && info.Mode().Perm()&0o111 != 0
+}
+
+func runtimeCandidateConfirmed(kind string, candidates []executableCandidate, selected executableCandidate) bool {
+	if selected.Source == "explicit" {
+		return true
+	}
+	if kind != "codex" {
+		return len(candidates) == 1
+	}
+	return len(candidates) == 1 && selected.Source == "PATH"
+}
+
+func candidateSourceHint(agentName, kind string) string {
+	switch {
+	case kind == "hermes":
+		return "PATH"
+	case kind == "codex":
+		return "PATH+ChatGPT.app"
+	case kind == "deepseek" || isDSHIdentity(agentName):
+		return "PATH+DSH_INSTALL_DIR+bundle"
+	default:
+		return "PATH"
+	}
+}
+
+func joinCandidateSources(candidates []executableCandidate) string {
+	sources := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		sources = append(sources, candidate.Source)
+	}
+	return strings.Join(sources, "+")
+}
+
+func isDSHIdentity(agentName string) bool {
+	value := strings.ToLower(strings.TrimSpace(agentName))
+	return strings.Contains(value, "dsh") || strings.Contains(value, "deepseek") || strings.Contains(value, "harness")
+}
+
+func hermesHooksManagementHelp(output string) bool {
+	low := strings.ToLower(output)
+	hasHook := strings.Contains(low, "hook")
+	hasManagement := strings.Contains(low, "doctor") || strings.Contains(low, "accept-hooks") || strings.Contains(low, "install")
+	return hasHook && hasManagement
+}
+
+func boolReason(ok bool, whenTrue, whenFalse string) string {
+	if ok {
+		return whenTrue
+	}
+	return whenFalse
 }
 
 func codexHooksStable(output string) bool {
@@ -428,26 +810,6 @@ func codexHookRuntimeVerified(version string) bool {
 	return strings.HasPrefix(strings.ToLower(prerelease), "alpha.13")
 }
 
-func findKnownCodexRuntime() (string, string) {
-	if value := strings.TrimSpace(os.Getenv("SHENDU_CODEX_EXECUTABLE")); value != "" {
-		if info, err := os.Stat(value); err == nil && !info.IsDir() {
-			return value, "SHENDU_CODEX_EXECUTABLE"
-		}
-	}
-	if runtime.GOOS != "darwin" {
-		return "", ""
-	}
-	for _, candidate := range []string{
-		"/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
-		filepath.Join(os.Getenv("HOME"), "Applications", "ChatGPT.app", "Contents", "Resources", "codex-cli", "CodexCLI.app", "Contents", "MacOS", "codex"),
-	} {
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			return candidate, "ChatGPT.app"
-		}
-	}
-	return "", ""
-}
-
 func findExecutable(names ...string) (string, string) {
 	seen := map[string]struct{}{}
 	for _, name := range names {
@@ -480,15 +842,34 @@ func isMCPManagementHelp(output string) bool {
 func probeCommand(binary string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), commandProbeTimeout)
 	defer cancel()
+	return probeCommandContext(ctx, binary, args...)
+}
+
+func probeCommandContext(parent context.Context, binary string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(parent, commandProbeTimeout)
+	defer cancel()
 	command := exec.CommandContext(ctx, binary, args...) //nolint:gosec // binary is resolved from PATH and arguments are fixed probes.
-	output, err := command.CombinedOutput()
-	if ctx.Err() != nil {
-		return string(output), fmt.Errorf("command probe timed out: %s %s", binary, strings.Join(args, " "))
+	command.WaitDelay = 100 * time.Millisecond
+	configureProbeCommand(command)
+	var output bytes.Buffer
+	command.Stdout = &output
+	command.Stderr = &output
+	if err := command.Start(); err != nil {
+		return "", fmt.Errorf("%s %s: %w", binary, strings.Join(args, " "), err)
 	}
-	if err != nil {
-		return string(output), fmt.Errorf("%s %s: %w", binary, strings.Join(args, " "), err)
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- command.Wait() }()
+	select {
+	case err := <-waitCh:
+		if err != nil {
+			return output.String(), fmt.Errorf("%s %s: %w", binary, strings.Join(args, " "), err)
+		}
+		return output.String(), nil
+	case <-ctx.Done():
+		killProbeCommand(command)
+		<-waitCh
+		return output.String(), fmt.Errorf("command probe timed out: %s %s", binary, strings.Join(args, " "))
 	}
-	return string(output), nil
 }
 
 func hasAnyEnv(keys ...string) bool {
@@ -509,29 +890,34 @@ func firstOutputLine(value string) string {
 	return strings.TrimSpace(line)
 }
 
-func hermesEvidenceSource(signals capabilitySignals) string {
-	if strings.TrimSpace(signals.BinaryPath) != "" {
-		return "executable"
-	}
-	if signals.HermesRuntime {
-		return "environment"
-	}
-	return "none"
-}
-
 func hermesEvidenceDetail(signals capabilitySignals) string {
 	switch {
+	case signals.HermesHooksContract && signals.VersionError == "" && strings.TrimSpace(signals.Version) != "":
+		return "Hermes 可执行文件的版本探测和 `hermes hooks --help` 管理契约均通过，允许安装 A 级 hooks"
 	case strings.TrimSpace(signals.BinaryPath) != "":
-		detail := "已找到 Hermes 可执行文件，按已验证 hooks 契约判定 A 级"
+		detail := "已找到 Hermes 可执行文件，但版本/`hermes hooks --help` 契约尚未验证，不能判定 A 级"
 		if signals.VersionError != "" {
 			detail += "；版本探测失败: " + signals.VersionError
 		}
 		return detail
 	case signals.HermesRuntime:
-		return "检测到 Hermes 运行环境变量，按当前宿主上下文判定 A 级"
+		return "只检测到 Hermes 运行环境变量；环境线索不是 hooks 能力证明"
 	default:
-		return "没有 hermes 可执行文件或 Hermes 运行环境证据，不能假定 hooks 可用"
+		return "没有 hermes 可执行文件或运行环境证据；未尝试 hook 契约探测，不能假定 hooks 可用"
 	}
+}
+
+func appendUniqueString(values []string, value string) []string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return values
+	}
+	for _, existing := range values {
+		if existing == value {
+			return values
+		}
+	}
+	return append(values, value)
 }
 
 func runtimeEvidenceDetail(available bool, keys string) string {

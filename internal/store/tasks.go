@@ -610,8 +610,12 @@ func (s *Store) CompleteTask(ctx context.Context, taskID string, actor domain.Ac
 	}
 	now := time.Now().UTC()
 	if lease.ID != "" {
-		_, _ = tx.ExecContext(ctx, `UPDATE leases SET status = ? WHERE id = ?`, domain.LeaseReleased, lease.ID)
-		_, _ = tx.ExecContext(ctx, `UPDATE executions SET status = ?, ended_at = ? WHERE id = ?`, domain.ExecutionCompleted, now, lease.ExecutionID)
+		if _, err := tx.ExecContext(ctx, `UPDATE leases SET status = ? WHERE id = ?`, domain.LeaseReleased, lease.ID); err != nil {
+			return fmt.Errorf("complete task: release active lease: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE executions SET status = ?, ended_at = ? WHERE id = ?`, domain.ExecutionCompleted, now, lease.ExecutionID); err != nil {
+			return fmt.Errorf("complete task: finish execution: %w", err)
+		}
 	}
 	res, err := tx.ExecContext(ctx, `
 		UPDATE tasks SET status = ?, progress = 100, owner_agent_id = NULL,
@@ -621,8 +625,11 @@ func (s *Store) CompleteTask(ctx context.Context, taskID string, actor domain.Ac
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+	if err := requireRowsAffected(res); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("complete task: verify task update: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO events (id, workspace_id, task_id, execution_id, actor_type, actor_id, type, payload, request_id, created_at)
@@ -632,6 +639,17 @@ func (s *Store) CompleteTask(ctx context.Context, taskID string, actor domain.Ac
 		return err
 	}
 	return tx.Commit()
+}
+
+func requireRowsAffected(result sql.Result) error {
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func activeLeaseForActor(ctx context.Context, q interface {

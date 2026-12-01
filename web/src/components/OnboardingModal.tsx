@@ -29,11 +29,7 @@ export default function OnboardingModal({ onClose, onCopy }: OnboardingModalProp
   }, [loadInfo])
 
   const commandBlock = useMemo(
-    () => info ? `# 可选：安装神都初始化技能（以 Codex 为例）
-${info.command} skill install --agent codex
-
-# 初始化并验证当前 Agent
-${info.command} init --auto` : '',
+    () => info ? `${info.command} init --auto` : '',
     [info],
   )
 
@@ -56,7 +52,7 @@ ${info.command} init --auto` : '',
           </div>
         )}
         {commandBlock && <pre className="prompt-preview">{commandBlock}</pre>}
-        <p className="modal-intro">如果当前 Agent 不支持技能安装，直接执行第二段初始化命令即可。遇到 generic 时请停下来查看检测结果，不要猜测 Agent 类型。</p>
+        <p className="modal-intro">先运行初始化命令并查看 `detection.agent_name`、`detection.kind` 和 next actions。技能安装是可选项：只有宿主与目标目录已经确认时，才使用 `skill install --agent &lt;detected&gt;`；未知宿主请显式传 `--target-dir`，不要套用其他 Agent 的命令。</p>
         <div className="modal-actions">
           <button className="secondary-button" onClick={onClose}>稍后接入</button>
           <button className="primary-button" disabled={!commandBlock} onClick={() => onCopy(commandBlock, '神都初始化命令')}>复制初始化命令</button>

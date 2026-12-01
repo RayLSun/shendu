@@ -79,4 +79,5 @@ type ProjectLink = model.ProjectLink
 type ProjectLinkRequest = model.ProjectLinkRequest
 type AgentSession = model.AgentSession
 type AgentEventRecord = model.AgentEventRecord
+type AgentRuntimeObservation = model.AgentRuntimeObservation
 type Actor = model.Actor

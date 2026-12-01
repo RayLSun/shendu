@@ -20,17 +20,21 @@ import (
 )
 
 type attachReport struct {
-	DryRun          bool                     `json:"dry_run"`
-	Project         adapter.ProjectAnchor    `json:"project"`
-	Detection       adapter.Detection        `json:"detection"`
-	BaseURL         string                   `json:"base_url,omitempty"`
-	ServerReachable bool                     `json:"server_reachable"`
-	ConnectedNow    bool                     `json:"connected_now"`
-	CredentialPath  string                   `json:"credential_path,omitempty"`
-	Install         *adapter.InstallResult   `json:"install,omitempty"`
-	Probe           *domain.AgentEventResult `json:"probe,omitempty"`
-	TestEventPolicy string                   `json:"test_event_policy"`
-	NextActions     []string                 `json:"next_actions,omitempty"`
+	DryRun                   bool                     `json:"dry_run"`
+	Project                  adapter.ProjectAnchor    `json:"project"`
+	Detection                adapter.Detection        `json:"detection"`
+	BaseURL                  string                   `json:"base_url,omitempty"`
+	ServerReachable          bool                     `json:"server_reachable"`
+	ConnectedNow             bool                     `json:"connected_now"`
+	CredentialPath           string                   `json:"credential_path,omitempty"`
+	Install                  *adapter.InstallResult   `json:"install,omitempty"`
+	Probe                    *domain.AgentEventResult `json:"probe,omitempty"`
+	RuntimeObserved          bool                     `json:"runtime_observed"`
+	RuntimeSessionMatched    bool                     `json:"runtime_session_matched"`
+	RuntimeObservation       *model.AgentEventRecord  `json:"runtime_observation,omitempty"`
+	RuntimeObservationReason string                   `json:"runtime_observation_reason,omitempty"`
+	TestEventPolicy          string                   `json:"test_event_policy"`
+	NextActions              []string                 `json:"next_actions,omitempty"`
 }
 
 func runAttach(args []string) error {
@@ -58,6 +62,7 @@ func performAttachCommand(commandName string, args []string) (attachReport, bool
 	baseURL := fs.String("url", "", "神都 server URL (default: $SHENDU_URL or http://127.0.0.1:8787)")
 	cwd := fs.String("cwd", "", "project directory (default: current directory)")
 	projectKey := fs.String("project-key", "", "explicit fallback project key")
+	executableFlag := fs.String("executable", "", "explicit absolute Agent executable for capability probing")
 	dryRun := fs.Bool("dry-run", false, "detect and report only; never modify configuration or send an event")
 	noStart := fs.Bool("no-start", false, "do not auto-start a local server")
 	asJSON := fs.Bool("json", false, "print a machine-readable report")
@@ -71,7 +76,8 @@ func performAttachCommand(commandName string, args []string) (attachReport, bool
 		return attachReport{}, false, fmt.Errorf("usage: shendu %s --auto [--agent NAME] [--kind KIND] [--dry-run] [--json]", commandName)
 	}
 
-	agentName := resolveAgentName(*agentNameFlag)
+	identity := resolveAgentIdentity(*agentNameFlag)
+	agentName := identity.Name
 	if err := adapter.ValidateAgentName(agentName); err != nil {
 		return attachReport{}, false, err
 	}
@@ -80,17 +86,30 @@ func performAttachCommand(commandName string, args []string) (attachReport, bool
 	if err != nil {
 		return attachReport{}, false, fmt.Errorf("resolve project anchor: %w", err)
 	}
-	detection := adapter.Detect(agentName, kind)
+	detection := adapter.DetectWithOptions(agentName, kind, adapter.DetectionOptions{
+		ExplicitExecutable: *executableFlag,
+		IdentityStatus:     identity.Status,
+		Ambiguities:        identity.Ambiguities,
+		DryRun:             *dryRun,
+	})
+	if identity.Status == "ambiguous" {
+		detection.Warnings = append(detection.Warnings, identity.Ambiguities...)
+		detection.Instructions = append(detection.Instructions, "检测到多个 Agent 品牌线索；请清理冲突环境变量，或显式使用 `--agent NAME --kind KIND`，必要时再加 `--executable /absolute/path`。")
+	}
 	*baseURL = strings.TrimRight(*baseURL, "/")
 	if *baseURL == "" {
 		*baseURL = defaultBaseURLEnv()
+	}
+	initialHealth := checkServerHealth(*baseURL)
+	if !*dryRun && initialHealth.Reachable && !initialHealth.Compatible {
+		return attachReport{}, false, fmt.Errorf("shendu server identity check failed: %s (%s)", initialHealth.Reason, initialHealth.Detail)
 	}
 	report := attachReport{
 		DryRun:          *dryRun,
 		Project:         anchor,
 		Detection:       detection,
 		BaseURL:         *baseURL,
-		ServerReachable: healthOK(*baseURL),
+		ServerReachable: initialHealth.Compatible,
 		TestEventPolicy: "session.started then session.ended: verifies authentication and the write path without creating a building or room",
 		NextActions:     append([]string(nil), detection.Instructions...),
 	}
@@ -149,6 +168,18 @@ func performAttachCommand(commandName string, args []string) (attachReport, bool
 }
 
 func installedAdapterFor(ctx context.Context, detection adapter.Detection, dryRun bool, agentName, executable string) (*adapter.InstallResult, error) {
+	if detection.Adapter == "codex-mcp" && evidenceAvailable(detection, "mcp_cli") && strings.TrimSpace(detection.RuntimeExecutable) != "" {
+		if len(detection.Ambiguities) > 0 && !dryRun {
+			return nil, nil
+		}
+		installCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		result, err := adapter.InstallCodexMCPWithBinary(installCtx, detection.RuntimeExecutable, executable, agentName, dryRun)
+		if err != nil {
+			return nil, err
+		}
+		return &result, nil
+	}
 	if !detection.AutoInstall {
 		return nil, nil
 	}
@@ -173,6 +204,15 @@ func installedAdapterFor(ctx context.Context, detection adapter.Detection, dryRu
 	default:
 		return nil, fmt.Errorf("unsupported auto-install adapter %q", detection.Adapter)
 	}
+}
+
+func evidenceAvailable(detection adapter.Detection, capability string) bool {
+	for _, evidence := range detection.Evidence {
+		if evidence.Capability == capability {
+			return evidence.Available
+		}
+	}
+	return false
 }
 
 func printAttachReport(report attachReport) {
@@ -219,6 +259,12 @@ func printAttachReport(report attachReport) {
 
 func printDetectionReport(detection adapter.Detection) {
 	fmt.Printf("Agent: %s (%s)\n", detection.AgentName, detection.Kind)
+	if detection.IdentityStatus != "" {
+		fmt.Printf("身份状态: %s\n", detection.IdentityStatus)
+	}
+	if detection.RuntimeExecutable != "" {
+		fmt.Printf("当前 runtime 候选: %s (%s)\n", detection.RuntimeExecutable, detection.RuntimeSource)
+	}
 	if detection.AgentVersion != "" {
 		fmt.Printf("Agent 版本: %s\n", detection.AgentVersion)
 	}
@@ -227,19 +273,31 @@ func printDetectionReport(detection adapter.Detection) {
 	if len(detection.Capabilities) > 0 {
 		fmt.Printf("能力: %s\n", strings.Join(detection.Capabilities, ", "))
 	}
+	if len(detection.TransportModes) > 0 {
+		fmt.Printf("传输/采集方式: %s\n", strings.Join(detection.TransportModes, ", "))
+	}
 	if len(detection.ConfigPaths) > 0 {
 		fmt.Printf("候选配置路径: %s\n", strings.Join(detection.ConfigPaths, ", "))
 	}
 	for _, evidence := range detection.Evidence {
 		status := "不可用"
-		if evidence.Available {
+		if !evidence.Attempted && !evidence.Available {
+			status = "未尝试"
+		} else if evidence.Available {
 			status = "可用"
 		}
 		detail := strings.TrimSpace(evidence.Detail)
 		if detail == "" {
 			detail = "-"
 		}
-		fmt.Printf("能力证据[%s]: %s (%s) - %s\n", status, evidence.Capability, evidence.Source, detail)
+		state := ""
+		if evidence.Stage != "" || evidence.Reason != "" {
+			state = fmt.Sprintf(" [stage=%s reason=%s]", evidence.Stage, evidence.Reason)
+		}
+		fmt.Printf("能力证据[%s]: %s (%s) - %s%s\n", status, evidence.Capability, evidence.Source, detail, state)
+	}
+	for _, ambiguity := range detection.Ambiguities {
+		fmt.Printf("无法确定: %s\n", ambiguity)
 	}
 	if len(detection.AutoCoveredEvents) == 0 {
 		fmt.Println("自动覆盖事件: 无（需要宿主主动调用神都工具）")
@@ -256,8 +314,23 @@ func printDetectionReport(detection adapter.Detection) {
 
 type initReport struct {
 	attachReport
-	Status string       `json:"status"`
-	Doctor doctorReport `json:"doctor"`
+	Status       string           `json:"status"`
+	Doctor       doctorReport     `json:"doctor"`
+	Verification initVerification `json:"verification"`
+}
+
+type initVerification struct {
+	ServerReachable       bool              `json:"server_reachable"`
+	CredentialIssued      bool              `json:"credential_issued"`
+	Credentialed          bool              `json:"credentialed"`
+	Authenticated         bool              `json:"authenticated"`
+	WriteProbeOK          bool              `json:"write_probe_ok"`
+	AdapterConfigured     bool              `json:"adapter_configured"`
+	AdapterTrusted        bool              `json:"adapter_trusted"`
+	RuntimeObserved       bool              `json:"runtime_observed"`
+	RuntimeSessionMatched bool              `json:"runtime_session_matched"`
+	RuntimeReason         string            `json:"runtime_reason,omitempty"`
+	MCP                   map[string]string `json:"mcp,omitempty"`
 }
 
 func runInit(args []string) error {
@@ -265,10 +338,24 @@ func runInit(args []string) error {
 	if err != nil {
 		return err
 	}
+	doctor := buildDoctorReportForDetection(report.Detection, report.BaseURL)
+	if !report.DryRun && report.ServerReachable {
+		observation := fetchRuntimeObservation(report)
+		report.RuntimeObserved = observation.Observed
+		report.RuntimeSessionMatched = observation.SessionMatched
+		report.RuntimeObservation = observation.Event
+		report.RuntimeObservationReason = observation.Reason
+	} else if report.DryRun {
+		report.RuntimeObservationReason = "deferred_dry_run"
+	}
 	status := initStatus(report)
 	report.NextActions = initNextActions(report, status)
-	doctor := buildDoctorReport(report.Detection.AgentName, report.Detection.Kind, report.BaseURL)
-	result := initReport{attachReport: report, Status: status, Doctor: doctor}
+	result := initReport{
+		attachReport: report,
+		Status:       status,
+		Doctor:       doctor,
+		Verification: buildInitVerification(report, doctor),
+	}
 	if asJSON {
 		return printJSON(result)
 	}
@@ -282,11 +369,14 @@ func initStatus(report attachReport) string {
 		return "manual_mcp_required"
 	}
 	if detection.Adapter == "codex-hooks" {
+		if report.Install != nil && report.Install.Changed {
+			return "restart_required"
+		}
 		if !hooksTrusted(detection) {
 			return "trust_required"
 		}
-		if report.Install != nil && report.Install.Changed {
-			return "restart_required"
+		if !report.RuntimeObserved || !report.RuntimeSessionMatched {
+			return "verification_required"
 		}
 		return "ready"
 	}
@@ -294,15 +384,21 @@ func initStatus(report attachReport) string {
 		if report.Install != nil && report.Install.Changed {
 			return "restart_required"
 		}
+		if !report.RuntimeObserved || !report.RuntimeSessionMatched {
+			return "verification_required"
+		}
 		return "ready"
 	}
-	if detection.AgentName == "generic" || detection.Kind == "generic" {
+	if detection.Kind == "generic" && (detection.IdentityStatus == "" || detection.IdentityStatus == "unknown" || detection.IdentityStatus == "ambiguous") {
 		return "identity_required"
 	}
 	if detection.Level == adapter.LevelC {
 		return "manual_mcp_required"
 	}
-	return "wrapped_process_required"
+	if detection.Level == adapter.LevelB {
+		return "wrapped_process_required"
+	}
+	return "verification_required"
 }
 
 func hooksTrusted(detection adapter.Detection) bool {
@@ -324,10 +420,18 @@ func initNextActions(report attachReport, status string) []string {
 		)
 	case "restart_required":
 		actions = append(actions, "配置已安装；请新建 Agent 会话，让新的 hooks 或 MCP 配置生效。")
+	case "verification_required":
+		actions = append(actions,
+			"配置存在不等于运行时会执行；请在全新的 Agent 会话中完成一次真实任务，使对应 hooks 产生新鲜事件。",
+			"收到匹配当前 agent/adapter 的 runtime event 后，再运行一次 `shendu init --auto --json`；不要仅为刷新状态而反复 init。",
+		)
+		if report.RuntimeObserved && !report.RuntimeSessionMatched {
+			actions = append(actions, "已收到 runtime event，但当前 session 无法绑定；请从目标 Agent 当前会话的 Shell 中执行 init，或确认宿主暴露了对应 session id。")
+		}
 	case "trust_required":
 		actions = append(actions, "请在当前 Agent 宿主中审查并批准神都 hooks；不要手工伪造 trusted 状态。")
 	case "manual_mcp_required":
-		actions = append(actions, "在 Agent 中手动注册神都 MCP 后，新建会话并实际调用一次工具。")
+		actions = append(actions, "按报告中的 MCP 阶段逐项验证：help、配置安装、initialize、tools/list、tools/call、事件到达。")
 	case "wrapped_process_required":
 		actions = append(actions, "如果该 Agent 没有原生 hooks 或 MCP，请用 `shendu run` 作为父进程重新启动。")
 	case "ready":
@@ -339,7 +443,18 @@ func initNextActions(report attachReport, status string) []string {
 func printInitReport(report initReport) {
 	fmt.Printf("初始化状态: %s\n", report.Status)
 	printAttachReport(report.attachReport)
-	fmt.Printf("Doctor 认证有效: %v\n", report.Doctor.Authenticated)
+	fmt.Printf("Verification: credential=%v authenticated=%v write_probe=%v adapter_configured=%v trusted=%v runtime_observed=%v session_matched=%v\n",
+		report.Verification.Credentialed,
+		report.Verification.Authenticated,
+		report.Verification.WriteProbeOK,
+		report.Verification.AdapterConfigured,
+		report.Verification.AdapterTrusted,
+		report.Verification.RuntimeObserved,
+		report.Verification.RuntimeSessionMatched,
+	)
+	if len(report.Verification.MCP) > 0 {
+		fmt.Printf("MCP 阶段: %v\n", report.Verification.MCP)
+	}
 	if report.Doctor.Error != "" {
 		fmt.Printf("Doctor 诊断: %s\n", report.Doctor.Error)
 	}
@@ -402,6 +517,7 @@ func runDoctor(args []string) error {
 	fs.SetOutput(os.Stderr)
 	agentNameFlag := fs.String("agent", "", "agent name")
 	kindFlag := fs.String("kind", "", "agent kind override")
+	executableFlag := fs.String("executable", "", "explicit absolute Agent executable for capability probing")
 	baseURL := fs.String("url", "", "神都 server URL")
 	asJSON := fs.Bool("json", false, "print JSON")
 	if err := parseFlags(fs, args); err != nil {
@@ -411,12 +527,13 @@ func runDoctor(args []string) error {
 	if *baseURL == "" {
 		*baseURL = defaultBaseURLEnv()
 	}
-	agentName := resolveAgentName(*agentNameFlag)
+	identity := resolveAgentIdentity(*agentNameFlag)
+	agentName := identity.Name
 	if err := adapter.ValidateAgentName(agentName); err != nil {
 		return err
 	}
 	kind := adapter.NormalizeKind(*kindFlag, agentName)
-	report := buildDoctorReport(agentName, kind, *baseURL)
+	report := buildDoctorReport(agentName, kind, *baseURL, *executableFlag, identity)
 	if *asJSON {
 		return printJSON(report)
 	}
@@ -434,9 +551,19 @@ func runDoctor(args []string) error {
 	return nil
 }
 
-func buildDoctorReport(agentName, kind, baseURL string) doctorReport {
+func buildDoctorReport(agentName, kind, baseURL, executable string, identity agentIdentity) doctorReport {
+	detection := adapter.DetectWithOptions(agentName, kind, adapter.DetectionOptions{
+		ExplicitExecutable: executable,
+		IdentityStatus:     identity.Status,
+		Ambiguities:        identity.Ambiguities,
+	})
+	return buildDoctorReportForDetection(detection, baseURL)
+}
+
+func buildDoctorReportForDetection(detection adapter.Detection, baseURL string) doctorReport {
+	agentName := detection.AgentName
 	report := doctorReport{
-		Detection:       adapter.Detect(agentName, kind),
+		Detection:       detection,
 		ServerReachable: healthOK(baseURL),
 		CredentialPath:  agentConfigPath(agentName),
 	}
@@ -1017,30 +1144,58 @@ func isUnauthorized(err error) bool {
 	return errors.As(err, &httpErr) && httpErr.StatusCode == 401
 }
 
-func resolveAgentName(explicit string) string {
+type agentIdentity struct {
+	Name        string
+	Status      string
+	Ambiguities []string
+}
+
+func resolveAgentIdentity(explicit string) agentIdentity {
 	if explicit = strings.TrimSpace(explicit); explicit != "" {
-		return explicit
+		return agentIdentity{Name: explicit, Status: "confirmed"}
 	}
 	if env := strings.TrimSpace(os.Getenv("SHENDU_AGENT")); env != "" {
-		return env
+		return agentIdentity{Name: env, Status: "confirmed"}
 	}
-	keys := make(map[string]bool)
-	for _, entry := range os.Environ() {
-		key, _, _ := strings.Cut(entry, "=")
-		keys[strings.ToUpper(key)] = true
+
+	type brandSignal struct {
+		name string
+		keys []string
 	}
-	switch {
-	case keys["HERMES_CONFIG"] || keys["HERMES_HOME"] || keys["HERMES_SESSION_ID"]:
-		return "hermes"
-	case keys["CODEX_HOME"] || keys["CODEX_SESSION_ID"] || keys["CODEX_THREAD_ID"]:
-		return "codex"
-	case keys["DEEPSEEK_HOME"] || keys["DEEPSEEK_SESSION_ID"]:
-		return "deepseek"
-	case keys["WORKBUDDY_HOME"] || keys["WORKBUDDY_SESSION_ID"]:
-		return "workbuddy"
+	brands := []brandSignal{
+		{name: "hermes", keys: []string{"HERMES_CONFIG", "HERMES_HOME", "HERMES_SESSION_ID", "HERMES_PROFILE"}},
+		{name: "codex", keys: []string{"CODEX_HOME", "CODEX_SESSION_ID", "CODEX_THREAD_ID"}},
+		{name: "deepseek-harness", keys: []string{"DSH_INSTALL_DIR", "DSH_NODE_EXECUTABLE", "DSH_HOME", "DSH_PROFILE"}},
+		{name: "deepseek", keys: []string{"DEEPSEEK_HOME", "DEEPSEEK_SESSION_ID"}},
+		{name: "workbuddy", keys: []string{"WORKBUDDY_HOME", "WORKBUDDY_SESSION_ID"}},
+	}
+	detected := []string{}
+	for _, brand := range brands {
+		for _, key := range brand.keys {
+			if strings.TrimSpace(os.Getenv(key)) != "" {
+				detected = append(detected, brand.name)
+				break
+			}
+		}
+	}
+	switch len(detected) {
+	case 0:
+		return agentIdentity{Name: "generic", Status: "unknown"}
+	case 1:
+		return agentIdentity{Name: detected[0], Status: "inferred"}
 	default:
-		return "generic"
+		return agentIdentity{
+			Name:   "generic",
+			Status: "ambiguous",
+			Ambiguities: []string{
+				"检测到多个非空 Agent 品牌线索: " + strings.Join(detected, ", ") + "；神都不会按固定优先级静默选择。",
+			},
+		}
 	}
+}
+
+func resolveAgentName(explicit string) string {
+	return resolveAgentIdentity(explicit).Name
 }
 
 func splitRunArgs(args []string) ([]string, []string) {
@@ -1105,4 +1260,83 @@ func (e *exitCodeError) Error() string {
 
 func (e *exitCodeError) Unwrap() error {
 	return e.err
+}
+
+func buildInitVerification(report attachReport, doctor doctorReport) initVerification {
+	return initVerification{
+		ServerReachable:       report.ServerReachable,
+		CredentialIssued:      report.ConnectedNow,
+		Credentialed:          report.CredentialPath != "",
+		Authenticated:         doctor.Authenticated,
+		WriteProbeOK:          report.Probe != nil,
+		AdapterConfigured:     report.Install != nil && !report.DryRun,
+		AdapterTrusted:        hooksTrusted(report.Detection),
+		RuntimeObserved:       report.RuntimeObserved,
+		RuntimeSessionMatched: report.RuntimeSessionMatched,
+		RuntimeReason:         report.RuntimeObservationReason,
+		MCP:                   mcpVerificationStages(report),
+	}
+}
+
+func mcpVerificationStages(report attachReport) map[string]string {
+	help := "not_attempted"
+	for _, evidence := range report.Detection.Evidence {
+		if evidence.Capability == "mcp_cli" || evidence.Capability == "native_mcp" {
+			if evidence.Available {
+				help = "observed"
+			} else if evidence.Attempted {
+				help = firstNonEmpty(evidence.Reason, "failed")
+			} else {
+				help = "not_attempted"
+			}
+		}
+	}
+	configured := "not_attempted"
+	if !report.DryRun && report.Install != nil && report.Detection.Adapter == "codex-mcp" {
+		configured = "configured"
+	}
+	return map[string]string{
+		"help":           help,
+		"configured":     configured,
+		"initialize":     "unverified",
+		"tools_list":     "unverified",
+		"tool_call":      "unverified",
+		"event_received": boolStage(report.RuntimeObserved, "observed", "unverified"),
+	}
+}
+
+func boolStage(value bool, whenTrue, whenFalse string) string {
+	if value {
+		return whenTrue
+	}
+	return whenFalse
+}
+
+func fetchRuntimeObservation(report attachReport) domain.AgentRuntimeObservation {
+	cfg, err := loadAgent(report.Detection.AgentName, report.BaseURL)
+	if err != nil {
+		return domain.AgentRuntimeObservation{Agent: report.Detection.AgentName, Adapter: report.Detection.Adapter, Reason: "credential_error: " + err.Error()}
+	}
+	timeoutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	observation, err := sdclient.New(cfg.BaseURL, cfg.Token).GetAgentRuntimeObservation(timeoutCtx, report.Detection.AgentName, report.Detection.Adapter, currentAgentSessionID(report.Detection.Kind), time.Now().UTC().Add(-10*time.Minute))
+	if err != nil {
+		return domain.AgentRuntimeObservation{Agent: report.Detection.AgentName, Adapter: report.Detection.Adapter, Reason: "query_error: " + err.Error()}
+	}
+	return observation
+}
+
+func currentAgentSessionID(kind string) string {
+	switch adapter.NormalizeKind(kind, "") {
+	case "hermes":
+		return strings.TrimSpace(os.Getenv("HERMES_SESSION_ID"))
+	case "codex":
+		return firstNonEmpty(os.Getenv("CODEX_THREAD_ID"), os.Getenv("CODEX_SESSION_ID"))
+	case "deepseek":
+		return firstNonEmpty(os.Getenv("DSH_SESSION_ID"), os.Getenv("DEEPSEEK_SESSION_ID"))
+	case "workbuddy":
+		return strings.TrimSpace(os.Getenv("WORKBUDDY_SESSION_ID"))
+	default:
+		return firstNonEmpty(os.Getenv("DEEPSEEK_SESSION_ID"), os.Getenv("WORKBUDDY_SESSION_ID"))
+	}
 }

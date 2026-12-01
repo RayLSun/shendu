@@ -17,19 +17,19 @@ description: Initialize Shendu for the current agent. Use when the user asks to 
 {{SHENDU_EXECUTABLE}} init --auto --json
 ```
 
-不要预设 Agent 名称或类型。必须使用 `init` 返回的 `detection.agent_name`、`detection.kind` 和 `detection.level`。
+不要预设 Agent 名称或类型。必须使用 `init` 返回的 `detection.agent_name`、`detection.kind`、`detection.identity_status`、`detection.transport_modes`、`detection.level` 和 `verification`。多 runtime 候选时不要自行挑一个；可请用户确认当前 executable 后使用 `--executable /absolute/path`。
 
 ## 第二步：按状态继续
 
 ### `ready`
 
-初始化完成。再运行：
+初始化报告为 ready。再运行：
 
 ```bash
 {{SHENDU_EXECUTABLE}} doctor --json
 ```
 
-确认 `server_reachable`、`credential_found` 和 `authenticated` 均为 `true` 后，向用户报告完成。
+确认 `server_reachable`、`credential_found`、`authenticated`、`verification.write_probe_ok` 和 `verification.runtime_observed` 均为 `true` 后，向用户报告完成。仅有配置文件或 doctor 认证不代表 hooks 已在运行时执行。
 
 ### `restart_required`
 
@@ -40,6 +40,10 @@ description: Initialize Shendu for the current agent. Use when the user asks to 
 ```
 
 不要声称当前会话已经完成运行时验证。
+
+### `verification_required`
+
+配置或信任已经存在，但没有匹配当前 `agent + adapter` 的新鲜生命周期事件。让用户新建 Agent 会话并完成一次真实任务；收到事件后再运行一次 `init --json`。不要为了刷新状态反复 init，也不要把 attach-probe 当作 hooks 事件。
 
 ### `trust_required`
 
@@ -58,7 +62,7 @@ description: Initialize Shendu for the current agent. Use when the user asks to 
 
 ### `manual_mcp_required`
 
-当前 Agent 提供 MCP 接口，但神都不能安全修改未知配置。向用户展示初始化报告中的 MCP 注册命令，并说明注册后必须新建会话。
+当前 Agent 提供 MCP 接口，但神都不能安全修改未知配置。向用户展示初始化报告中的 shell-safe 绝对路径注册命令，并按 `verification.mcp` 分别解释 help、配置安装、initialize、tools/list、tools/call 和事件到达；未验证阶段不能写成成功。
 
 ### `wrapped_process_required`
 
@@ -70,4 +74,4 @@ description: Initialize Shendu for the current agent. Use when the user asks to 
 - 不自动信任 hooks。
 - 不猜测 Agent 名称或类型。
 - 不把 Token、密钥或完整私有思维链写入神都。
-- `--dry-run` 不写配置、不申请凭证、不发送真实业务事件。
+- `--dry-run` 不写神都配置、不申请凭证、不发送真实业务事件，并跳过可能写宿主日志/state 的 trust 探测；未执行项标为 deferred。

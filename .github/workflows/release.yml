@@ -1,0 +1,56 @@
+name: release-artifacts
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version label for local build artifacts
+        required: true
+        default: 0.1.0-local
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: package-${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: true
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Build release-shaped artifacts (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: ./scripts/build-release.sh "${{ inputs.version }}"
+      - name: Build release-shaped artifacts (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/build-release.ps1 -Version "${{ inputs.version }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shendu-${{ runner.os }}-${{ inputs.version }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/checksums.txt
+            dist/VERSION.txt
+          if-no-files-found: error
+      # This workflow intentionally does not create a GitHub Release or publish
+      # a package. Public release remains a separate, explicitly authorized step.

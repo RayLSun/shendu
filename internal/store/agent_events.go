@@ -90,6 +90,83 @@ func (s *Store) ProcessAgentEvent(ctx context.Context, agent domain.Agent, event
 	return result, nil
 }
 
+// LatestAgentRuntimeObservation returns the newest real lifecycle event that
+// matches both the selected Agent and adapter. Synthetic attach probes use a
+// different adapter name and therefore cannot unlock runtime verification.
+func (s *Store) LatestAgentRuntimeObservation(ctx context.Context, agentName, adapterName, externalSessionID string, since time.Time) (domain.AgentRuntimeObservation, error) {
+	agentName = strings.TrimSpace(agentName)
+	adapterName = strings.TrimSpace(adapterName)
+	externalSessionID = strings.TrimSpace(externalSessionID)
+	if agentName == "" || adapterName == "" {
+		return domain.AgentRuntimeObservation{}, fmt.Errorf("%w: agent and adapter are required", ErrConflict)
+	}
+	if since.IsZero() {
+		since = time.Now().UTC().Add(-10 * time.Minute)
+	}
+	result := domain.AgentRuntimeObservation{
+		Agent:     agentName,
+		Adapter:   adapterName,
+		SessionID: externalSessionID,
+		Since:     since,
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT ae.id, ae.workspace_id, ae.task_id, ae.execution_id, ae.agent_session_id,
+		       ae.agent_id, ae.event_type, ae.idempotency_key, ae.source, ae.payload,
+		       ae.occurred_at, ae.created_at, ags.external_session_id
+		FROM agent_events ae
+		JOIN agents a ON a.id = ae.agent_id
+		JOIN agent_sessions ags ON ags.id = ae.agent_session_id
+		WHERE ae.workspace_id = ? AND a.name = ? AND ae.occurred_at >= ?
+		ORDER BY ae.occurred_at DESC, ae.created_at DESC
+		LIMIT 50`, s.workspaceID, agentName, since)
+	if err != nil {
+		return domain.AgentRuntimeObservation{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var record domain.AgentEventRecord
+		var taskID, executionID, internalSessionID sql.NullString
+		var source, payload, eventExternalSessionID string
+		if err := rows.Scan(&record.ID, &record.WorkspaceID, &taskID, &executionID, &internalSessionID,
+			&record.AgentID, &record.EventType, &record.IdempotencyKey, &source, &payload,
+			&record.OccurredAt, &record.CreatedAt, &eventExternalSessionID); err != nil {
+			return domain.AgentRuntimeObservation{}, err
+		}
+		record.TaskID = nullStringPtr(taskID)
+		record.ExecutionID = nullStringPtr(executionID)
+		record.AgentSessionID = nullStringPtr(internalSessionID)
+		if err := json.Unmarshal([]byte(source), &record.Source); err != nil {
+			return domain.AgentRuntimeObservation{}, fmt.Errorf("decode runtime event source: %w", err)
+		}
+		if record.Source.Adapter != adapterName || record.Source.Agent != agentName {
+			continue
+		}
+		if externalSessionID != "" && eventExternalSessionID != externalSessionID {
+			continue
+		}
+		if err := json.Unmarshal([]byte(payload), &record.Payload); err != nil {
+			return domain.AgentRuntimeObservation{}, fmt.Errorf("decode runtime event payload: %w", err)
+		}
+		if record.Payload == nil {
+			record.Payload = map[string]any{}
+		}
+		result.Observed = true
+		result.Event = &record
+		result.SessionMatched = externalSessionID != "" && eventExternalSessionID == externalSessionID
+		if externalSessionID == "" {
+			result.Reason = "matching_fresh_runtime_event_session_unbound"
+		} else {
+			result.Reason = "matching_fresh_runtime_event_session_matched"
+		}
+		return result, nil
+	}
+	if err := rows.Err(); err != nil {
+		return domain.AgentRuntimeObservation{}, err
+	}
+	result.Reason = "no_matching_fresh_runtime_event"
+	return result, nil
+}
+
 func (s *Store) LinkProject(ctx context.Context, actor domain.Actor, req domain.ProjectLinkRequest, requestID string) (domain.ProjectLink, error) {
 	req.ProjectKey = strings.TrimSpace(req.ProjectKey)
 	if req.ProjectKey == "" {

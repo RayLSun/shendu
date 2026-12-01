@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/RayLSun/shendu/internal/adapter"
 	"github.com/RayLSun/shendu/internal/api"
@@ -223,7 +225,7 @@ func TestAttachDryRunWritesNothing(t *testing.T) {
 	}
 }
 
-func TestInitDryRunGenericReturnsIdentityRequired(t *testing.T) {
+func TestInitDryRunExplicitGenericReturnsWrapperPath(t *testing.T) {
 	configDir := filepath.Join(t.TempDir(), "config")
 	projectDir := t.TempDir()
 	t.Setenv("SHENDU_CONFIG_DIR", configDir)
@@ -250,8 +252,8 @@ func TestInitDryRunGenericReturnsIdentityRequired(t *testing.T) {
 	if err := json.Unmarshal([]byte(output), &report); err != nil {
 		t.Fatalf("decode init report: %v\n%s", err, output)
 	}
-	if report.Status != "identity_required" {
-		t.Fatalf("status = %q, want identity_required; report=%+v", report.Status, report)
+	if report.Status != "wrapped_process_required" {
+		t.Fatalf("status = %q, want wrapped_process_required; report=%+v", report.Status, report)
 	}
 	if report.Detection.AgentName != "generic" || report.Detection.Level != adapter.LevelB {
 		t.Fatalf("unexpected detection: %+v", report.Detection)
@@ -328,12 +330,12 @@ func TestInitStatusStateMachine(t *testing.T) {
 			want: "restart_required",
 		},
 		{
-			name: "codex hooks ready",
+			name: "codex hooks without runtime evidence needs verification",
 			report: attachReport{Detection: adapter.Detection{
 				AgentName: "codex", Kind: "codex", Level: adapter.LevelA, Adapter: "codex-hooks",
 				Evidence: []adapter.Evidence{{Capability: "hooks_trust", Available: true}},
 			}},
-			want: "ready",
+			want: "verification_required",
 		},
 	}
 	for _, test := range tests {
@@ -429,5 +431,302 @@ func TestSendStandardEventKeepsDistinctCheckpointsInOneExecution(t *testing.T) {
 	}
 	if got := fmt.Sprintf("%d/%d/%d", eventCount, taskCount, executionCount); got != "2/1/1" {
 		t.Fatalf("event/task/execution counts = %s, want 2/1/1", got)
+	}
+}
+
+func TestResolveAgentIdentityIgnoresEmptyBrandEnvironment(t *testing.T) {
+	for _, key := range []string{
+		"SHENDU_AGENT", "HERMES_CONFIG", "HERMES_HOME", "HERMES_SESSION_ID",
+		"CODEX_HOME", "CODEX_SESSION_ID", "CODEX_THREAD_ID",
+		"DEEPSEEK_HOME", "DEEPSEEK_SESSION_ID", "WORKBUDDY_HOME", "WORKBUDDY_SESSION_ID",
+		"DSH_INSTALL_DIR", "DSH_NODE_EXECUTABLE",
+	} {
+		t.Setenv(key, "")
+	}
+	identity := resolveAgentIdentity("")
+	if identity.Name != "generic" || identity.Status != "unknown" {
+		t.Fatalf("empty brand environment identity = %+v, want generic/unknown", identity)
+	}
+}
+
+func TestResolveAgentIdentityReportsMultipleNonEmptyBrands(t *testing.T) {
+	t.Setenv("SHENDU_AGENT", "")
+	t.Setenv("CODEX_HOME", "/tmp/codex-home")
+	t.Setenv("HERMES_HOME", "/tmp/hermes-home")
+	identity := resolveAgentIdentity("")
+	if identity.Name != "generic" || identity.Status != "ambiguous" {
+		t.Fatalf("multi-brand identity = %+v, want generic/ambiguous", identity)
+	}
+	if len(identity.Ambiguities) == 0 {
+		t.Fatal("multi-brand identity did not explain ambiguity")
+	}
+}
+
+func TestResolveAgentIdentityExplicitWinsWithoutCapabilityProof(t *testing.T) {
+	t.Setenv("SHENDU_AGENT", "hermes")
+	t.Setenv("CODEX_HOME", "/tmp/codex-home")
+	identity := resolveAgentIdentity("deepseek-harness")
+	if identity.Name != "deepseek-harness" || identity.Status != "confirmed" {
+		t.Fatalf("explicit identity = %+v, want confirmed explicit name", identity)
+	}
+}
+
+func TestInitStatusRequiresFreshRuntimeObservation(t *testing.T) {
+	now := time.Now().UTC()
+	tests := []struct {
+		name   string
+		report attachReport
+		want   string
+	}{
+		{
+			name: "hermes changed config must restart",
+			report: attachReport{
+				Detection: adapter.Detection{AgentName: "hermes", Kind: "hermes", IdentityStatus: "confirmed", Level: adapter.LevelA, Adapter: "hermes-hooks"},
+				Install:   &adapter.InstallResult{Changed: true},
+			},
+			want: "restart_required",
+		},
+		{
+			name: "hermes unchanged but no runtime evidence is verification required",
+			report: attachReport{
+				Detection: adapter.Detection{AgentName: "hermes", Kind: "hermes", IdentityStatus: "confirmed", Level: adapter.LevelA, Adapter: "hermes-hooks"},
+				Install:   &adapter.InstallResult{Changed: false},
+			},
+			want: "verification_required",
+		},
+		{
+			name: "hermes fresh runtime observation is ready",
+			report: attachReport{
+				Detection:             adapter.Detection{AgentName: "hermes", Kind: "hermes", IdentityStatus: "confirmed", Level: adapter.LevelA, Adapter: "hermes-hooks"},
+				Install:               &adapter.InstallResult{Changed: false},
+				RuntimeObserved:       true,
+				RuntimeSessionMatched: true,
+				RuntimeObservation: &model.AgentEventRecord{
+					Source:     model.AgentEventSource{Adapter: "hermes-hooks", Agent: "hermes"},
+					EventType:  model.AgentEventSessionStarted,
+					OccurredAt: now,
+				},
+			},
+			want: "ready",
+		},
+		{
+			name: "hermes fresh runtime without session match needs verification",
+			report: attachReport{
+				Detection:             adapter.Detection{AgentName: "hermes", Kind: "hermes", IdentityStatus: "confirmed", Level: adapter.LevelA, Adapter: "hermes-hooks"},
+				Install:               &adapter.InstallResult{Changed: false},
+				RuntimeObserved:       true,
+				RuntimeSessionMatched: false,
+			},
+			want: "verification_required",
+		},
+		{
+			name: "explicit generic keeps wrapper path",
+			report: attachReport{Detection: adapter.Detection{
+				AgentName: "generic", Kind: "generic", IdentityStatus: "confirmed", Level: adapter.LevelB, Adapter: "process-wrapper",
+			}},
+			want: "wrapped_process_required",
+		},
+		{
+			name: "unknown generic stops for identity",
+			report: attachReport{Detection: adapter.Detection{
+				AgentName: "generic", Kind: "generic", IdentityStatus: "unknown", Level: adapter.LevelB, Adapter: "process-wrapper",
+			}},
+			want: "identity_required",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := initStatus(test.report); got != test.want {
+				t.Fatalf("initStatus() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestInstalledAdapterForCodexMCPUsesExplicitRuntimeAndDryRun(t *testing.T) {
+	environment := setupAttachTestEnvironment(t)
+	controlDir := filepath.Dir(environment.configDir)
+	fakeCodex := writeAttachTestExecutable(t, environment.binDir, "codex", `#!/bin/sh
+CONTROL=`+"'"+controlDir+"'"+`
+printf '%s\n' "$*" >> "$CONTROL/codex-calls.log"
+if [ "$1" = "mcp" ] && [ "$2" = "get" ]; then
+  echo "no mcp server named shendu" >&2
+  exit 1
+fi
+if [ "$1" = "mcp" ] && [ "$2" = "add" ]; then
+  exit 0
+fi
+exit 2
+`)
+	detection := adapter.Detection{
+		AgentName:         "codex",
+		Kind:              "codex",
+		Level:             adapter.LevelC,
+		Adapter:           "codex-mcp",
+		RuntimeExecutable: fakeCodex,
+		Evidence:          []adapter.Evidence{{Capability: "mcp_cli", Available: true, Attempted: true}},
+	}
+	result, err := installedAdapterFor(context.Background(), detection, true, "codex", "/opt/神都/shendu")
+	if err != nil {
+		t.Fatalf("dry-run installedAdapterFor: %v", err)
+	}
+	if result == nil || !result.Changed || len(result.Commands) == 0 {
+		t.Fatalf("dry-run MCP install result = %+v", result)
+	}
+	data, _ := os.ReadFile(filepath.Join(controlDir, "codex-calls.log"))
+	if strings.Contains(string(data), "mcp add") {
+		t.Fatalf("dry-run executed codex mcp add:\n%s", data)
+	}
+	if _, err := installedAdapterFor(context.Background(), detection, false, "codex", "/opt/神都/shendu"); err != nil {
+		t.Fatalf("non-dry-run installedAdapterFor: %v", err)
+	}
+	data, _ = os.ReadFile(filepath.Join(controlDir, "codex-calls.log"))
+	if !strings.Contains(string(data), "mcp add") {
+		t.Fatalf("non-dry-run did not execute codex mcp add:\n%s", data)
+	}
+}
+
+func TestHealthRequiresShenduIdentityLocalOnlyAndProtocol(t *testing.T) {
+	tests := []struct {
+		name       string
+		payload    string
+		compatible bool
+		reason     string
+	}{
+		{name: "wrong service", payload: `{"ok":true,"service":"other"}`, compatible: false, reason: "service_identity_mismatch"},
+		{name: "legacy response", payload: `{"ok":true,"service":"shendu","version":"0.0.1","local_only":true}`, compatible: false, reason: "legacy_incompatible"},
+		{name: "compatible", payload: `{"ok":true,"service":"shendu","version":"0.1.0-local","local_only":true,"protocol_version":"1"}`, compatible: true, reason: "compatible"},
+		{name: "remote enabled", payload: `{"ok":true,"service":"shendu","version":"0.1.0-local","local_only":false,"protocol_version":"1"}`, compatible: false, reason: "local_only_violation"},
+		{name: "new protocol", payload: `{"ok":true,"service":"shendu","version":"0.2.0","local_only":true,"protocol_version":"2"}`, compatible: false, reason: "protocol_incompatible"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(test.payload))
+			}))
+			defer server.Close()
+			got := checkServerHealth(server.URL)
+			if got.Compatible != test.compatible || got.Reason != test.reason {
+				t.Fatalf("checkServerHealth = %+v, want compatible=%v reason=%q", got, test.compatible, test.reason)
+			}
+		})
+	}
+}
+
+func TestEnsureServerRejectsWrongServiceWithHTTP200(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"service":"not-shendu"}`))
+	}))
+	defer server.Close()
+	err := ensureServer(server.URL)
+	if err == nil || !strings.Contains(err.Error(), "service_identity_mismatch") {
+		t.Fatalf("ensureServer wrong service = %v, want service_identity_mismatch", err)
+	}
+}
+
+func TestRunServeBindFailureDoesNotPrintStarted(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen occupied port: %v", err)
+	}
+	defer listener.Close()
+	output, err := captureCLIStdout(t, func() error {
+		return runServe([]string{
+			"--addr", listener.Addr().String(),
+			"--db", filepath.Join(t.TempDir(), "bind-failure.db"),
+			"--backup-interval", "0",
+		})
+	})
+	if err == nil {
+		t.Fatal("runServe unexpectedly succeeded on occupied port")
+	}
+	if strings.Contains(output, "神都已启动") {
+		t.Fatalf("runServe printed started before bind success:\n%s", output)
+	}
+}
+
+func TestServiceStopRefusesUnmanagedInstance(t *testing.T) {
+	t.Setenv("SHENDU_CONFIG_DIR", t.TempDir())
+	err := runService([]string{"stop", "--url", "http://127.0.0.1:1", "--json"})
+	if err == nil || !strings.Contains(err.Error(), "unmanaged") {
+		t.Fatalf("service stop unmanaged = %v, want unmanaged refusal", err)
+	}
+}
+
+func TestRunSubcommandHelpSucceeds(t *testing.T) {
+	for _, args := range [][]string{{"init", "--help"}, {"service", "status", "--help"}, {"skill", "install", "--help"}} {
+		if code := Run(args); code != 0 {
+			t.Fatalf("Run(%v) exit code = %d, want 0 for help", args, code)
+		}
+	}
+}
+
+func TestAttachNoStartRejectsWrongServiceBeforeConnect(t *testing.T) {
+	environment := setupAttachTestEnvironment(t)
+	requestedConnect := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/agents/connect" {
+			requestedConnect = true
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"service":"other"}`))
+	}))
+	defer server.Close()
+	_, _, err := runAttachJSON(t,
+		"--auto", "--agent", "wrong-service-agent", "--kind", "generic",
+		"--url", server.URL, "--no-start", "--json", "--cwd", environment.projectDir,
+	)
+	if err == nil || !strings.Contains(err.Error(), "service_identity_mismatch") {
+		t.Fatalf("runAttach no-start wrong service = %v, want service_identity_mismatch", err)
+	}
+	if requestedConnect {
+		t.Fatal("attach attempted to connect credentials to wrong service")
+	}
+}
+
+func TestInstalledAdapterForDoesNotWriteCodexMCPWithAmbiguousRuntime(t *testing.T) {
+	environment := setupAttachTestEnvironment(t)
+	controlDir := filepath.Dir(environment.configDir)
+	fakeCodex := writeAttachTestExecutable(t, environment.binDir, "codex", `#!/bin/sh
+CONTROL=`+"'"+controlDir+"'"+`
+printf '%s\n' "$*" >> "$CONTROL/codex-calls.log"
+if [ "$1" = "mcp" ] && [ "$2" = "get" ]; then
+  echo "no mcp server named shendu" >&2
+  exit 1
+fi
+if [ "$1" = "mcp" ] && [ "$2" = "add" ]; then
+  exit 0
+fi
+exit 2
+`)
+	detection := adapter.Detection{
+		AgentName:         "codex",
+		Kind:              "codex",
+		Level:             adapter.LevelC,
+		Adapter:           "codex-mcp",
+		RuntimeExecutable: fakeCodex,
+		Ambiguities:       []string{"multiple Codex runtimes"},
+		Evidence:          []adapter.Evidence{{Capability: "mcp_cli", Available: true, Attempted: true}},
+	}
+	result, err := installedAdapterFor(context.Background(), detection, false, "codex", "/opt/shendu")
+	if err != nil {
+		t.Fatalf("ambiguous installedAdapterFor: %v", err)
+	}
+	if result != nil {
+		t.Fatalf("ambiguous runtime was auto-installed: %+v", result)
+	}
+	calls, _ := os.ReadFile(filepath.Join(controlDir, "codex-calls.log"))
+	if strings.Contains(string(calls), "mcp add") || strings.Contains(string(calls), "mcp get") {
+		t.Fatalf("ambiguous runtime executed MCP mutation/probe: %s", calls)
+	}
+
+	preview, err := installedAdapterFor(context.Background(), detection, true, "codex", "/opt/shendu")
+	if err != nil {
+		t.Fatalf("ambiguous dry-run preview: %v", err)
+	}
+	if preview == nil || !preview.Changed {
+		t.Fatalf("dry-run should still preview explicit selection command: %+v", preview)
 	}
 }

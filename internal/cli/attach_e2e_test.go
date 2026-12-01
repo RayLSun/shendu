@@ -121,6 +121,10 @@ if [ "$1" = "--version" ]; then
   echo "hermes-fake 1.0"
   exit 0
 fi
+if [ "$1" = "hooks" ] && [ "$2" = "--help" ]; then
+  printf "Hermes hooks\nCommands:\n  doctor  inspect hooks\n  install install hooks\n"
+  exit 0
+fi
 exit 0
 `)
 }
@@ -402,11 +406,11 @@ func TestAttachCodexRequiresStableHooksEvidence(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			environment := setupAttachTestEnvironment(t)
-			fakeCodexExecutable(t, environment, test.hooksSupported)
+			explicitCodex := fakeCodexExecutable(t, environment, test.hooksSupported)
 			st, baseURL := newAttachTestServer(t, nil)
 
 			report, output, err := runAttachJSON(t,
-				"--auto", "--agent", "codex", "--kind", "codex",
+				"--auto", "--agent", "codex", "--kind", "codex", "--executable", explicitCodex,
 				"--url", baseURL, "--no-start", "--json", "--cwd", environment.projectDir,
 			)
 			if err != nil {
@@ -498,7 +502,7 @@ func TestDoctorReportsVerifiedCapabilityEvidence(t *testing.T) {
 	}
 }
 
-func TestInitNonDryGenericVerifiesWritePathAndStopsForIdentity(t *testing.T) {
+func TestInitNonDryExplicitGenericVerifiesWritePathAndKeepsWrapperPath(t *testing.T) {
 	environment := setupAttachTestEnvironment(t)
 	st, baseURL := newAttachTestServer(t, nil)
 
@@ -515,11 +519,113 @@ func TestInitNonDryGenericVerifiesWritePathAndStopsForIdentity(t *testing.T) {
 	if err := json.Unmarshal([]byte(output), &report); err != nil {
 		t.Fatalf("decode init JSON: %v\n%s", err, output)
 	}
-	if report.Status != "identity_required" {
-		t.Fatalf("status = %q, want identity_required", report.Status)
+	if report.Status != "wrapped_process_required" {
+		t.Fatalf("status = %q, want wrapped_process_required", report.Status)
 	}
 	if !report.ServerReachable || !report.Doctor.Authenticated || !report.Doctor.CredentialFound {
 		t.Fatalf("init did not verify write path: %+v", report.Doctor)
 	}
 	assertAttachTestCounts(t, st, 1, 1, 2, 0, 0)
+}
+
+func TestAttachDryRunSkipsCodexAppServerTrustProbe(t *testing.T) {
+	environment := setupAttachTestEnvironment(t)
+	explicitCodex := fakeCodexExecutable(t, environment, true)
+	_, baseURL := newAttachTestServer(t, nil)
+
+	report, output, err := runAttachJSON(t,
+		"--auto", "--agent", "codex", "--kind", "codex", "--executable", explicitCodex,
+		"--url", baseURL, "--no-start", "--dry-run", "--json", "--cwd", environment.projectDir,
+	)
+	if err != nil {
+		t.Fatalf("runAttach dry-run: %v\n%s", err, output)
+	}
+	if report.Install == nil || !report.Install.Changed {
+		t.Fatalf("dry-run did not preview Codex hooks install: %+v", report.Install)
+	}
+	trustEvidence, found := findEvidence(report.Detection, "hooks_trust")
+	if !found {
+		t.Fatalf("missing trust evidence: %+v", report.Detection.Evidence)
+	}
+	if trustEvidence.Attempted || trustEvidence.Stage != "hooks_trust_probe" || !strings.Contains(trustEvidence.Detail, "dry-run") {
+		t.Fatalf("dry-run trust evidence = %+v, want deferred non-attempt", trustEvidence)
+	}
+	calls, err := os.ReadFile(filepath.Join(filepath.Dir(environment.configDir), "codex-calls.log"))
+	if err != nil {
+		t.Fatalf("read fake Codex calls: %v", err)
+	}
+	if strings.Contains(string(calls), "app-server") {
+		t.Fatalf("dry-run invoked Codex app-server:\n%s", calls)
+	}
+	if _, err := os.Stat(adapter.CodexHooksPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("dry-run wrote Codex hooks: %v", err)
+	}
+	if _, err := os.Stat(agentConfigPath("codex")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("dry-run wrote Shendu credential: %v", err)
+	}
+}
+
+func TestInitDryRunSkipsCodexAppServerTrustProbe(t *testing.T) {
+	environment := setupAttachTestEnvironment(t)
+	explicitCodex := fakeCodexExecutable(t, environment, true)
+	output, err := captureCLIStdout(t, func() error {
+		return runInit([]string{
+			"--auto", "--agent", "codex", "--kind", "codex", "--executable", explicitCodex,
+			"--url", "http://127.0.0.1:1", "--no-start", "--dry-run", "--json", "--cwd", environment.projectDir,
+		})
+	})
+	if err != nil {
+		t.Fatalf("runInit dry-run: %v\n%s", err, output)
+	}
+	calls, err := os.ReadFile(filepath.Join(filepath.Dir(environment.configDir), "codex-calls.log"))
+	if err != nil {
+		t.Fatalf("read fake Codex calls: %v", err)
+	}
+	if strings.Contains(string(calls), "app-server") {
+		t.Fatalf("init dry-run invoked Codex app-server:\n%s", calls)
+	}
+	var report initReport
+	if err := json.Unmarshal([]byte(output), &report); err != nil {
+		t.Fatalf("decode init dry-run report: %v", err)
+	}
+	if report.Verification.AdapterConfigured {
+		t.Fatal("dry-run reported adapter as configured")
+	}
+}
+
+func TestWrapperEmitsProcessLevelEventsAndIsNotARealHostTurn(t *testing.T) {
+	environment := setupAttachTestEnvironment(t)
+	st, baseURL := newAttachTestServer(t, nil)
+	err := runAgentProcess([]string{
+		"--agent", "wrapper-matrix", "--kind", "generic", "--name", "Wrapper 矩阵",
+		"--url", baseURL, "--no-start", "--cwd", environment.projectDir,
+		"--", "/bin/sh", "-c", "exit 0",
+	})
+	if err != nil {
+		t.Fatalf("runAgentProcess: %v", err)
+	}
+	rows, err := st.DB().Query(`SELECT event_type, source FROM agent_events ORDER BY occurred_at ASC`)
+	if err != nil {
+		t.Fatalf("query wrapper events: %v", err)
+	}
+	defer rows.Close()
+	seen := map[string]bool{}
+	for rows.Next() {
+		var eventType, source string
+		if err := rows.Scan(&eventType, &source); err != nil {
+			t.Fatalf("scan wrapper event: %v", err)
+		}
+		seen[eventType] = true
+		if !strings.Contains(source, `"adapter":"process-wrapper"`) {
+			t.Fatalf("wrapper event source = %s", source)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("wrapper rows: %v", err)
+	}
+	for _, eventType := range []string{"session.started", "turn.started", "turn.completed", "session.ended"} {
+		if !seen[eventType] {
+			t.Fatalf("missing wrapper process event %s; seen=%v", eventType, seen)
+		}
+	}
 }

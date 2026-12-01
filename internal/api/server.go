@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	_ "embed"
 	"encoding/base64"
 	"encoding/hex"
@@ -20,6 +21,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/RayLSun/shendu/internal/adapter"
@@ -32,22 +34,40 @@ import (
 var openAPISpec []byte
 
 const localVersion = "0.1.0-local"
+const ProtocolVersion = "1"
 
 // eventHeartbeatInterval is a variable so tests can verify the SSE heartbeat
 // without making the normal test suite wait for the production 15s cadence.
 var eventHeartbeatInterval = 15 * time.Second
 
 type Server struct {
-	store   *store.Store
-	web     fs.FS
-	baseURL string
+	store             *store.Store
+	web               fs.FS
+	baseURL           string
+	shutdownToken     string
+	shutdownRequested chan struct{}
+	shutdownOnce      sync.Once
 }
 
 func New(st *store.Store, web fs.FS, baseURL string) *Server {
+	return NewWithServiceToken(st, web, baseURL, "")
+}
+
+func NewWithServiceToken(st *store.Store, web fs.FS, baseURL, shutdownToken string) *Server {
 	if baseURL == "" {
 		baseURL = "http://127.0.0.1:8787"
 	}
-	return &Server{store: st, web: web, baseURL: strings.TrimRight(baseURL, "/")}
+	return &Server{
+		store:             st,
+		web:               web,
+		baseURL:           strings.TrimRight(baseURL, "/"),
+		shutdownToken:     strings.TrimSpace(shutdownToken),
+		shutdownRequested: make(chan struct{}),
+	}
+}
+
+func (s *Server) ShutdownRequested() <-chan struct{} {
+	return s.shutdownRequested
 }
 
 func (s *Server) Handler() http.Handler {
@@ -80,7 +100,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/workspace/import", s.handleImport)
 	mux.HandleFunc("POST /api/v1/agents/connect", s.handleConnect)
 	mux.HandleFunc("GET /api/v1/agents/me", s.handleMe)
+	mux.HandleFunc("GET /api/v1/agent-runtime-observation", s.handleAgentRuntimeObservation)
 	mux.HandleFunc("POST /api/v1/agent-events", s.handleAgentEvent)
+	if s.shutdownToken != "" {
+		mux.HandleFunc("POST /api/v1/service/shutdown", s.handleServiceShutdown)
+	}
 	mux.HandleFunc("POST /api/v1/project-links", s.handleCreateProjectLink)
 	mux.HandleFunc("GET /api/v1/project-links", s.handleListProjectLinks)
 	mux.HandleFunc("/", s.handleStatic)
@@ -89,13 +113,29 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":         true,
-		"service":    "shendu",
-		"version":    localVersion,
-		"time":       time.Now().UTC(),
-		"workspace":  s.store.WorkspaceID(),
-		"local_only": true,
+		"ok":               true,
+		"service":          "shendu",
+		"version":          localVersion,
+		"protocol_version": ProtocolVersion,
+		"pid":              os.Getpid(),
+		"time":             time.Now().UTC(),
+		"workspace":        s.store.WorkspaceID(),
+		"local_only":       true,
 	})
+}
+
+func (s *Server) handleServiceShutdown(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRemote(r.RemoteAddr) {
+		writeError(w, http.StatusForbidden, "loopback_only", "service shutdown is only available on the local machine")
+		return
+	}
+	provided := r.Header.Get("X-Shendu-Service-Token")
+	if subtle.ConstantTimeCompare([]byte(provided), []byte(s.shutdownToken)) != 1 {
+		writeError(w, http.StatusUnauthorized, "service_token_invalid", "service ownership token is invalid")
+		return
+	}
+	s.shutdownOnce.Do(func() { close(s.shutdownRequested) })
+	writeJSON(w, http.StatusAccepted, map[string]any{"shutting_down": true, "service": "shendu", "protocol_version": ProtocolVersion})
 }
 
 type onboardingInfo struct {
@@ -662,6 +702,43 @@ func (s *Server) handleAgentEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, result)
+}
+
+func (s *Server) handleAgentRuntimeObservation(w http.ResponseWriter, r *http.Request) {
+	agent, err := s.requiredAgent(r)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	agentName := strings.TrimSpace(r.URL.Query().Get("agent"))
+	if agentName == "" {
+		agentName = agent.Name
+	}
+	if agentName != agent.Name {
+		writeStoreError(w, store.ErrUnauthorized)
+		return
+	}
+	adapterName := strings.TrimSpace(r.URL.Query().Get("adapter"))
+	if adapterName == "" {
+		writeError(w, http.StatusBadRequest, "missing_adapter", "adapter query parameter is required")
+		return
+	}
+	since := time.Now().UTC().Add(-10 * time.Minute)
+	sessionID := strings.TrimSpace(r.URL.Query().Get("session"))
+	if raw := strings.TrimSpace(r.URL.Query().Get("since")); raw != "" {
+		parsed, parseErr := time.Parse(time.RFC3339Nano, raw)
+		if parseErr != nil {
+			writeError(w, http.StatusBadRequest, "invalid_since", parseErr.Error())
+			return
+		}
+		since = parsed.UTC()
+	}
+	observation, err := s.store.LatestAgentRuntimeObservation(r.Context(), agentName, adapterName, sessionID, since)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, observation)
 }
 
 func (s *Server) handleCreateProjectLink(w http.ResponseWriter, r *http.Request) {

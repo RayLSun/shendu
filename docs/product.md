@@ -110,7 +110,7 @@
 - 默认 Workspace 与 `神都 v1.0` 种子任务；
 - 统一 Agent 接入 `init --auto`、底层安装 `attach --auto`、能力诊断 `doctor` 和 B 级进程包装器 `shendu run`；
 - 标准 Agent Event、幂等事件写入、ProjectLink 和 AgentSession；
-- Hermes A 级生命周期 hooks Adapter；Codex A 级生命周期 hooks Adapter（当前实测 `0.171.0-alpha.13`；精确兼容门槛以代码为准）；未通过已验证运行时门槛的旧 Codex 降级为 C；Generic/DeepSeek/WorkBuddy 默认 B 级包装路径；
+- Hermes hooks Adapter（版本与 hooks 管理契约验证通过才判 A）；Codex hooks Adapter（当前实测 `0.171.0-alpha.13`；精确兼容门槛以代码为准）；未通过已验证当前 runtime 门槛或存在多 runtime ambiguity 的 Codex 降级为 C；Generic/DeepSeek/WorkBuddy 默认 B 级包装路径；DSH 当前仅证实 launcher，MCP/hooks 待真实宿主验收；
 - Task 创建和查询；
 - Agent connect 与 Token 哈希存储；
 - Claim、Heartbeat、Checkpoint、Handoff、Release、Complete；

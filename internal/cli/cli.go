@@ -3,6 +3,8 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -49,6 +51,8 @@ func Run(args []string) int {
 	switch args[0] {
 	case "serve":
 		err = runServe(args[1:])
+	case "service":
+		err = runService(args[1:])
 	case "connect":
 		err = runConnect(args[1:])
 	case "attach":
@@ -97,6 +101,9 @@ func Run(args []string) int {
 		err = fmt.Errorf("unknown command %q (run `shendu help`)", args[0])
 	}
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		var exitErr *exitCodeError
 		if errors.As(err, &exitErr) {
 			return exitErr.code
@@ -175,6 +182,15 @@ func runServe(args []string) error {
 	if strings.TrimSpace(*backupDir) == "" {
 		*backupDir = defaultBackupDir(*dbPath)
 	}
+
+	// Bind before opening the database or printing success. A bind failure must
+	// be observable and must not leave a misleading "started" message.
+	listener, err := net.Listen("tcp", *addr)
+	if err != nil {
+		return fmt.Errorf("bind local shendu server at %s: %w", *addr, err)
+	}
+	defer listener.Close()
+
 	if err := os.MkdirAll(filepath.Dir(*dbPath), 0o700); err != nil {
 		return fmt.Errorf("create data directory: %w", err)
 	}
@@ -203,21 +219,33 @@ func runServe(args []string) error {
 	if err != nil {
 		return err
 	}
-	handler := api.New(st, fsys, baseURLFor(*addr)).Handler()
+	apiServer := api.NewWithServiceToken(st, fsys, baseURLFor(*addr), os.Getenv("SHENDU_SERVICE_TOKEN"))
 	server := &http.Server{
 		Addr:              *addr,
-		Handler:           handler,
+		Handler:           apiServer.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- server.ListenAndServe()
+		errCh <- server.Serve(listener)
 	}()
-	fmt.Printf("神都已启动: http://%s\n", *addr)
+	fmt.Printf("神都已启动: http://%s\n", listener.Addr().String())
 	fmt.Println("只监听本机回环地址；Agent 只可通过本机 CLI/REST 接入。")
 	if *backupInterval > 0 {
 		fmt.Printf("数据库自动备份: %s，每 %s 保留 %d 份（不含附件和转录文件）。\n", *backupDir, backupInterval.String(), *backupKeep)
+	}
+	shutdown := func() error {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			return err
+		}
+		serveErr := <-errCh
+		if errors.Is(serveErr, http.ErrServerClosed) {
+			return nil
+		}
+		return serveErr
 	}
 	select {
 	case err := <-errCh:
@@ -225,17 +253,10 @@ func runServe(args []string) error {
 			return nil
 		}
 		return err
+	case <-apiServer.ShutdownRequested():
+		return shutdown()
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := server.Shutdown(shutdownCtx); err != nil {
-			return err
-		}
-		err := <-errCh
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
-		}
-		return err
+		return shutdown()
 	}
 }
 
@@ -1144,9 +1165,82 @@ func pathsEqual(left, right string) (bool, error) {
 	return filepath.Clean(leftAbs) == filepath.Clean(rightAbs), nil
 }
 
+type serverHealth struct {
+	Reachable       bool   `json:"reachable"`
+	Compatible      bool   `json:"compatible"`
+	Reason          string `json:"reason"`
+	Detail          string `json:"detail,omitempty"`
+	Service         string `json:"service,omitempty"`
+	Version         string `json:"version,omitempty"`
+	ProtocolVersion string `json:"protocol_version,omitempty"`
+	LocalOnly       bool   `json:"local_only"`
+	StatusCode      int    `json:"status_code,omitempty"`
+	PID             int    `json:"pid,omitempty"`
+}
+
+func checkServerHealth(baseURL string) serverHealth {
+	result := serverHealth{Reason: "unreachable"}
+	client := &http.Client{Timeout: 800 * time.Millisecond}
+	response, err := client.Get(strings.TrimRight(baseURL, "/") + "/healthz")
+	if err != nil {
+		result.Detail = err.Error()
+		return result
+	}
+	defer response.Body.Close()
+	result.Reachable = true
+	result.StatusCode = response.StatusCode
+	if response.StatusCode != http.StatusOK {
+		result.Reason = "http_status"
+		result.Detail = response.Status
+		return result
+	}
+	var payload struct {
+		OK              bool   `json:"ok"`
+		Service         string `json:"service"`
+		Version         string `json:"version"`
+		LocalOnly       bool   `json:"local_only"`
+		ProtocolVersion string `json:"protocol_version"`
+		PID             int    `json:"pid"`
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&payload); err != nil {
+		result.Reason = "unknown_health_payload"
+		result.Detail = err.Error()
+		return result
+	}
+	result.Service = strings.TrimSpace(payload.Service)
+	result.Version = strings.TrimSpace(payload.Version)
+	result.ProtocolVersion = strings.TrimSpace(payload.ProtocolVersion)
+	result.PID = payload.PID
+	result.LocalOnly = payload.LocalOnly
+	switch {
+	case !payload.OK:
+		result.Reason = "service_not_ok"
+	case result.Service != "shendu":
+		result.Reason = "service_identity_mismatch"
+	case !result.LocalOnly:
+		result.Reason = "local_only_violation"
+	case result.ProtocolVersion == "":
+		result.Reason = "legacy_incompatible"
+	case result.ProtocolVersion != api.ProtocolVersion:
+		result.Reason = "protocol_incompatible"
+	default:
+		result.Compatible = true
+		result.Reason = "compatible"
+	}
+	return result
+}
+
+func healthOK(baseURL string) bool {
+	return checkServerHealth(baseURL).Compatible
+}
+
 func ensureServer(baseURL string) error {
-	if healthOK(baseURL) {
+	health := checkServerHealth(baseURL)
+	if health.Compatible {
 		return nil
+	}
+	if health.Reachable {
+		return fmt.Errorf("shendu server identity check failed: %s (%s); refusing to reuse this service", health.Reason, health.Detail)
 	}
 	parsed, err := url.Parse(baseURL)
 	if err != nil {
@@ -1158,6 +1252,9 @@ func ensureServer(baseURL string) error {
 	if !isLoopbackListen(parsed.Host) {
 		return fmt.Errorf("cannot auto-start a non-loopback 神都 server: %s", baseURL)
 	}
+	if tcpEndpointInUse(parsed.Host) {
+		return fmt.Errorf("port_conflict: %s is already in use by a service that did not provide a compatible Shendu health payload", parsed.Host)
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -1165,36 +1262,303 @@ func ensureServer(baseURL string) error {
 	if err := os.MkdirAll(configDir(), 0o700); err != nil {
 		return fmt.Errorf("create config directory: %w", err)
 	}
-	logFile, err := os.OpenFile(filepath.Join(configDir(), "shendu.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	logPath := filepath.Join(configDir(), "shendu.log")
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
 	defer logFile.Close()
+	token, err := newServiceToken()
+	if err != nil {
+		return err
+	}
 	cmd := exec.Command(exe, "serve", "--addr", parsed.Host, "--db", defaultDBPath())
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
+	cmd.Env = withEnv(os.Environ(), map[string]string{"SHENDU_SERVICE_TOKEN": token})
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start local shendu server: %w", err)
 	}
-	_ = cmd.Process.Release()
+	record := serviceRecord{
+		PID:            cmd.Process.Pid,
+		Executable:     exe,
+		BaseURL:        strings.TrimRight(baseURL, "/"),
+		DBPath:         defaultDBPath(),
+		Version:        api.ProtocolVersion,
+		StartedAt:      time.Now().UTC(),
+		OwnershipToken: token,
+	}
+	if err := saveServiceRecord(record); err != nil {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+		return fmt.Errorf("record service ownership: %w", err)
+	}
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- cmd.Wait() }()
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
-		if healthOK(baseURL) {
+		select {
+		case waitErr := <-waitCh:
+			_ = removeServiceRecord()
+			return fmt.Errorf("bind_failed: local shendu server exited before becoming ready: %v; log: %s", waitErr, tailFile(logPath, 4096))
+		default:
+		}
+		current := checkServerHealth(baseURL)
+		if current.Compatible {
+			return nil
+		}
+		if current.Reachable {
+			_ = cmd.Process.Kill()
+			_ = removeServiceRecord()
+			return fmt.Errorf("started process on %s did not pass Shendu identity/protocol check: %s (%s)", parsed.Host, current.Reason, current.Detail)
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	_ = cmd.Process.Kill()
+	_ = removeServiceRecord()
+	return fmt.Errorf("local shendu server did not become ready; see %s", logPath)
+}
+
+func tcpEndpointInUse(address string) bool {
+	connection, err := net.DialTimeout("tcp", address, 250*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = connection.Close()
+	return true
+}
+
+type serviceRecord struct {
+	PID            int       `json:"pid"`
+	Executable     string    `json:"executable"`
+	BaseURL        string    `json:"base_url"`
+	DBPath         string    `json:"db_path"`
+	Version        string    `json:"version"`
+	StartedAt      time.Time `json:"started_at"`
+	OwnershipToken string    `json:"ownership_token"`
+}
+
+func serviceRecordPath() string {
+	return filepath.Join(configDir(), "service.json")
+}
+
+func saveServiceRecord(record serviceRecord) error {
+	data, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		return err
+	}
+	path := serviceRecordPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o600)
+}
+
+func loadServiceRecord() (serviceRecord, error) {
+	data, err := os.ReadFile(serviceRecordPath())
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return serviceRecord{}, fmt.Errorf("unmanaged shendu service: ownership file is missing; refusing to stop or restart it")
+		}
+		return serviceRecord{}, err
+	}
+	var record serviceRecord
+	if err := json.Unmarshal(data, &record); err != nil {
+		return serviceRecord{}, fmt.Errorf("parse service ownership file: %w", err)
+	}
+	if record.BaseURL == "" || record.OwnershipToken == "" {
+		return serviceRecord{}, fmt.Errorf("unmanaged shendu service: ownership file is incomplete; refusing to stop or restart it")
+	}
+	return record, nil
+}
+
+func removeServiceRecord() error {
+	err := os.Remove(serviceRecordPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func newServiceToken() (string, error) {
+	buffer := make([]byte, 32)
+	if _, err := rand.Read(buffer); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buffer), nil
+}
+
+func tailFile(path string, limit int64) string {
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return ""
+	}
+	offset := info.Size() - limit
+	if offset < 0 {
+		offset = 0
+	}
+	if _, err := file.Seek(offset, io.SeekStart); err != nil {
+		return ""
+	}
+	data, _ := io.ReadAll(io.LimitReader(file, limit))
+	return strings.TrimSpace(string(data))
+}
+
+func runService(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: shendu service status|start|stop|restart [--url URL] [--addr HOST:PORT] [--json]")
+	}
+	action := strings.ToLower(strings.TrimSpace(args[0]))
+	fs := flag.NewFlagSet("service "+action, flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	baseURL := fs.String("url", "", "Shendu service URL")
+	addr := fs.String("addr", "", "listen address for service start")
+	asJSON := fs.Bool("json", false, "print JSON")
+	if err := parseFlags(fs, args[1:]); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("usage: shendu service status|start|stop|restart [--url URL] [--addr HOST:PORT] [--json]")
+	}
+	*baseURL = strings.TrimRight(strings.TrimSpace(*baseURL), "/")
+	switch action {
+	case "status":
+		if *baseURL == "" {
+			if record, err := loadServiceRecord(); err == nil {
+				*baseURL = record.BaseURL
+			} else {
+				*baseURL = defaultBaseURLEnv()
+			}
+		}
+		return printServiceStatus(*baseURL, *asJSON)
+	case "start":
+		if *baseURL == "" {
+			if strings.TrimSpace(*addr) == "" {
+				*addr = strings.TrimPrefix(defaultBaseURLEnv(), "http://")
+			}
+			*baseURL = baseURLFor(*addr)
+		}
+		if err := ensureServer(*baseURL); err != nil {
+			return err
+		}
+		return printServiceStatus(*baseURL, *asJSON)
+	case "stop":
+		return stopService(*baseURL, *asJSON)
+	case "restart":
+		if *baseURL == "" {
+			record, err := loadServiceRecord()
+			if err != nil {
+				return err
+			}
+			*baseURL = record.BaseURL
+		}
+		if err := stopService(*baseURL, false); err != nil {
+			return err
+		}
+		if strings.TrimSpace(*addr) == "" {
+			parsed, err := url.Parse(*baseURL)
+			if err != nil {
+				return err
+			}
+			*addr = parsed.Host
+		}
+		if err := ensureServer(*baseURL); err != nil {
+			return err
+		}
+		return printServiceStatus(*baseURL, *asJSON)
+	default:
+		return fmt.Errorf("unknown service action %q", action)
+	}
+}
+
+func printServiceStatus(baseURL string, asJSON bool) error {
+	health := checkServerHealth(baseURL)
+	record, recordErr := loadServiceRecord()
+	if asJSON {
+		payload := map[string]any{"base_url": baseURL, "health": health, "managed": recordErr == nil}
+		if recordErr == nil {
+			payload["pid"] = record.PID
+			payload["version"] = record.Version
+			payload["started_at"] = record.StartedAt
+			payload["executable"] = record.Executable
+		}
+		return printJSON(payload)
+	}
+	fmt.Printf("服务地址: %s\n", baseURL)
+	fmt.Printf("可达: %v\n", health.Reachable)
+	fmt.Printf("兼容: %v\n", health.Compatible)
+	fmt.Printf("诊断: %s\n", health.Reason)
+	if health.Service != "" {
+		fmt.Printf("服务身份: %s %s (protocol %s)\n", health.Service, health.Version, health.ProtocolVersion)
+	}
+	if recordErr == nil {
+		fmt.Printf("Owned: 是 (PID %d, started %s)\n", record.PID, record.StartedAt.Format(time.RFC3339))
+	} else {
+		fmt.Println("Owned: 否（只可诊断，不管理该进程）")
+	}
+	return nil
+}
+
+func stopService(baseURL string, asJSON bool) error {
+	record, err := loadServiceRecord()
+	if err != nil {
+		return err
+	}
+	if baseURL == "" {
+		baseURL = record.BaseURL
+	}
+	if baseURL != record.BaseURL {
+		return fmt.Errorf("service ownership mismatch: requested %s but recorded %s", baseURL, record.BaseURL)
+	}
+	health := checkServerHealth(baseURL)
+	if !health.Reachable {
+		_ = removeServiceRecord()
+		return fmt.Errorf("owned shendu service is not reachable; ownership file removed without killing any process")
+	}
+	if !health.Compatible {
+		return fmt.Errorf("service ownership check failed: %s (%s); refusing to stop", health.Reason, health.Detail)
+	}
+	if health.PID == 0 || health.PID != record.PID {
+		return fmt.Errorf("service ownership mismatch: health PID %d, recorded PID %d; refusing to stop", health.PID, record.PID)
+	}
+	request, err := http.NewRequest(http.MethodPost, strings.TrimRight(baseURL, "/")+"/api/v1/service/shutdown", nil)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("X-Shendu-Service-Token", record.OwnershipToken)
+	client := &http.Client{Timeout: 3 * time.Second}
+	response, err := client.Do(request)
+	if err != nil {
+		return fmt.Errorf("request owned service shutdown: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusAccepted {
+		body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
+		return fmt.Errorf("owned service shutdown rejected: %s: %s", response.Status, strings.TrimSpace(string(body)))
+	}
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		if !checkServerHealth(baseURL).Reachable {
+			if err := removeServiceRecord(); err != nil {
+				return err
+			}
+			if asJSON {
+				return printJSON(map[string]any{"stopped": true, "base_url": baseURL, "owned": true})
+			}
+			fmt.Printf("神都服务已停止: %s\n", baseURL)
 			return nil
 		}
 		time.Sleep(150 * time.Millisecond)
 	}
-	return fmt.Errorf("local shendu server did not become ready; see %s", filepath.Join(configDir(), "shendu.log"))
-}
-
-func healthOK(baseURL string) bool {
-	client := &http.Client{Timeout: 400 * time.Millisecond}
-	response, err := client.Get(strings.TrimRight(baseURL, "/") + "/healthz")
-	if err != nil {
-		return false
-	}
-	defer response.Body.Close()
-	return response.StatusCode == http.StatusOK
+	return fmt.Errorf("owned service accepted shutdown but did not stop within 8s")
 }
 
 func doJSON(method, endpoint, token, idempotencyKey string, body any, result any) error {

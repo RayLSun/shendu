@@ -19,11 +19,26 @@ type codexMCPRegistration struct {
 }
 
 func InstallCodexMCP(ctx context.Context, executable, agentName string, dryRun bool) (InstallResult, error) {
+	codexExecutable, err := exec.LookPath("codex")
+	if err != nil {
+		return InstallResult{}, fmt.Errorf("codex command not found; cannot inspect or install MCP registration")
+	}
+	return InstallCodexMCPWithBinary(ctx, codexExecutable, executable, agentName, dryRun)
+}
+
+// InstallCodexMCPWithBinary uses the runtime candidate that was actually
+// verified by capability detection. This prevents a second ambient `codex`
+// lookup from silently selecting a different installation.
+func InstallCodexMCPWithBinary(ctx context.Context, codexExecutable, executable, agentName string, dryRun bool) (InstallResult, error) {
 	agentName = firstNonEmpty(agentName, "codex")
 	if err := ValidateAgentName(agentName); err != nil {
 		return InstallResult{}, err
 	}
-	addCommand := []string{"codex", "mcp", "add", "shendu", "--", executable, "mcp", "--agent", agentName}
+	codexExecutable = strings.TrimSpace(codexExecutable)
+	if codexExecutable == "" {
+		return InstallResult{}, fmt.Errorf("explicit Codex executable is required for MCP registration")
+	}
+	addCommand := []string{codexExecutable, "mcp", "add", "shendu", "--", executable, "mcp", "--agent", agentName}
 	addDisplay, err := shellJoin(addCommand)
 	if err != nil {
 		return InstallResult{}, err
@@ -32,11 +47,7 @@ func InstallCodexMCP(ctx context.Context, executable, agentName string, dryRun b
 		Commands:    []string{addDisplay},
 		Description: "Codex stdio MCP registration (C-level active reporting)",
 	}
-	if _, err := exec.LookPath("codex"); err != nil {
-		return result, fmt.Errorf("codex command not found; register MCP manually: %s", addDisplay)
-	}
-
-	existing, found, err := getCodexMCPRegistration(ctx)
+	existing, found, err := getCodexMCPRegistration(ctx, codexExecutable)
 	if err != nil {
 		return result, err
 	}
@@ -47,7 +58,7 @@ func InstallCodexMCP(ctx context.Context, executable, agentName string, dryRun b
 			return result, nil
 		}
 		result.Changed = true
-		removeDisplay, err := shellJoin([]string{"codex", "mcp", "remove", "shendu"})
+		removeDisplay, err := shellJoin([]string{codexExecutable, "mcp", "remove", "shendu"})
 		if err != nil {
 			return result, err
 		}
@@ -62,7 +73,7 @@ func InstallCodexMCP(ctx context.Context, executable, agentName string, dryRun b
 		return result, nil
 	}
 	if found {
-		removeCommand := exec.CommandContext(ctx, "codex", "mcp", "remove", "shendu")
+		removeCommand := exec.CommandContext(ctx, codexExecutable, "mcp", "remove", "shendu")
 		if output, err := removeCommand.CombinedOutput(); err != nil {
 			return result, fmt.Errorf("remove stale Codex MCP registration: %w: %s", err, strings.TrimSpace(string(output)))
 		}
@@ -75,8 +86,8 @@ func InstallCodexMCP(ctx context.Context, executable, agentName string, dryRun b
 	return result, nil
 }
 
-func getCodexMCPRegistration(ctx context.Context) (codexMCPRegistration, bool, error) {
-	command := exec.CommandContext(ctx, "codex", "mcp", "get", "shendu", "--json")
+func getCodexMCPRegistration(ctx context.Context, codexExecutable string) (codexMCPRegistration, bool, error) {
+	command := exec.CommandContext(ctx, codexExecutable, "mcp", "get", "shendu", "--json")
 	output, err := command.CombinedOutput()
 	if err != nil {
 		message := strings.ToLower(string(output))

@@ -17,10 +17,10 @@
 - CLI、本地 REST、stdio MCP、OpenAPI 和 Go SDK；
 - 统一入口 `shendu init --auto`，按可验证能力自动选择 A/B/C 接入级别；
 - 标准 Agent Event 合同、幂等事件写入、ProjectLink 和 AgentSession；
-- Hermes A 级生命周期 hooks Adapter；
+- Hermes hooks Adapter（仅当可执行文件版本与 `hermes hooks --help` 管理契约均验证成功时才是 A 级）；
 - Codex A 级生命周期 hooks Adapter（当前实测运行时为 `codex-cli 0.171.0-alpha.13`；精确兼容门槛以代码为准）；
-- 未通过已验证运行时门槛的旧 Codex 诚实降级为 C 级主动上报；
-- Generic/DeepSeek/WorkBuddy 的 B 级 `shendu run` 包装路径；
+- 未通过已验证当前 runtime 门槛的旧 Codex/多候选 Codex 诚实降级为 C 级主动上报；不会拿另一 App bundle 静默冒充当前宿主；
+- Generic/DeepSeek/WorkBuddy 的 B 级 `shendu run` 包装路径；DSH 当前只确认了 CLI profile launcher，MCP/hooks 端到端契约仍待真实宿主验收；
 - 14 个 MCP 工具；
 - Task、Subtask、Execution、Event、Decision、Artifact、Attachment、Handoff 和 ProjectLink；
 - Claim、Heartbeat、Checkpoint、Handoff、Release、Complete；
@@ -65,17 +65,17 @@ make build
 5. 自动选择最高可靠的 A/B/C 接入级别；
 6. 安装安全的 Adapter，或输出明确的降级路径；
 7. 写入一个 `session.started` 测试事件，验证认证和事件写路径，但不会创建建筑或房间；
-8. 运行 doctor 并输出 `ready`、`restart_required`、`trust_required`、`identity_required`、`manual_mcp_required` 或 `wrapped_process_required` 状态。
+8. 分别报告 `credential_issued`、`authenticated`、`write_probe_ok`、`adapter_configured`、`adapter_trusted`、`runtime_observed` 和 MCP 阶段；最终状态可为 `ready`、`restart_required`、`trust_required`、`verification_required`、`identity_required`、`manual_mcp_required` 或 `wrapped_process_required`。
 
-Codex A 级运行时（当前实测为 `codex-cli 0.171.0-alpha.13`）会安装 4 个生命周期 hooks。安装后必须新建 Codex 会话，并在宿主内审查批准这些 hooks；当前已打开的会话不会热加载新配置。"已安装"、"已信任"和"已在全新会话中实际运行"是三个不同阶段，不能用配置文件存在代替运行时验收。
+Codex A 级运行时（当前实测为 `codex-cli 0.171.0-alpha.13`）会安装 4 个生命周期 hooks。安装后必须新建 Codex 会话，并在宿主内审查批准这些 hooks；当前已打开的会话不会热加载新配置。"已安装"、"已信任"和"已在全新会话中实际运行"是三个不同阶段，不能用配置文件存在代替运行时验收。若 PATH 与 App bundle 提供不同 Codex runtime，`init` 会报告 ambiguity；确认当前宿主路径后用 `--executable /absolute/path/to/codex` 明确选择。
 
-如果宿主支持技能安装，可以先安装初始化技能：
+如果已经通过 `init` 确认了 Agent 和技能目录，再安装初始化技能：
 
 ```bash
-/absolute/path/to/shendu skill install --agent codex
+/absolute/path/to/shendu skill install --agent <detected-agent>
 ```
 
-未知 Agent 使用 `--target-dir /path/to/agent/skills`，神都不会猜测或修改未知配置。
+未知 Agent 使用 `--target-dir /path/to/agent/skills`；不要把 Codex 示例直接用于 Hermes、DSH 或其他宿主，神都不会猜测或修改未知配置。
 
 `connect` 仍然保留为底层凭证命令，适合需要手动管理 MCP 配置或排查问题的用户；普通使用不需要先执行它。
 
@@ -93,13 +93,24 @@ SHENDU_URL=http://127.0.0.1:8799 ./bin/shendu init --auto
 
 地址优先级固定为 `--url > SHENDU_URL > Agent 凭证中的 base_url`。
 
+服务是受控本地进程。可用命令：
+
+```bash
+./bin/shendu service status --json
+./bin/shendu service start
+./bin/shendu service stop
+./bin/shendu service restart
+```
+
+自动启动只在真实 bind 成功后报告 started，并把 PID、版本、executable、base URL 和 ownership token 记录到 `0600` 的 `service.json`。stop/restart 只管理该 ownership 文件确认的神都实例；错误服务、旧协议、无 ownership 的进程不会被 kill。`/healthz` 必须同时匹配 `service=shendu`、`local_only=true` 和 `protocol_version` 才会复用。
+
 ## Agent 无关接入
 
 用户侧只需要记住一个动作：`shendu init --auto`。用户在 Codex、Hermes、DeepSeek Harness、WorkBuddy 或其他具备 Shell/Agent 能力的宿主中执行同一动作，不需要手工选择 A/B/C。`attach --auto` 仍保留为底层能力探测和安装入口。
 
 | 级别 | 能力 | 当前实现 | 自动覆盖范围 |
 |---|---|---|---|
-| A | 原生生命周期 hooks | Hermes Adapter；Codex hooks Adapter（当前实测 `0.171.0-alpha.13`） | Hermes 覆盖 `session.started`、`turn.started`、`turn.completed`；Codex 覆盖全部 4 个生命周期事件 |
+| A | 原生生命周期 hooks | Hermes Adapter（版本与 hooks 管理契约）；Codex hooks Adapter（当前实测 `0.171.0-alpha.13`，且当前 runtime 必须无歧义） | Hermes 覆盖 `session.started`、`turn.started`、`turn.completed`；Codex 覆盖全部 4 个生命周期事件 |
 | B | 进程包装器 | `shendu run` | 包装进程的启动、工作轮次和结束 |
 | C | MCP/CLI/REST 主动上报 | 任意具备真实主动调用能力的 Agent；旧 Codex 运行时降级到此路径 | 取决于 Agent 是否实际调用工具 |
 
@@ -169,12 +180,9 @@ stdio MCP 是主动语义上报接口，不是 Codex A 级 hooks 的替代品，
 
 如果希望在 Codex 中额外启用主动工具，可手动注册：
 
-```bash
-codex mcp add shendu -- /absolute/path/to/shendu mcp --agent codex
-codex mcp list
-```
+已知 Codex 且 `codex mcp --help` 被验证时，非 dry-run `init` 会使用已探测的 Codex executable 自动执行等价的 `codex mcp add shendu -- /absolute/path/to/shendu mcp --agent codex`。未知宿主只显示 shell-safe 绝对路径命令，不自动修改未知配置。
 
-注册后必须新建会话，旧会话不会热加载 MCP Server。MCP 工具只有被实际调用时才写入语义事件；它不会替代 hooks，也不会自动抓取完整会话。
+注册后必须新建会话；`init` 会分别报告 help、配置安装、initialize、tools/list、tools/call 和事件到达状态，未实际验证的阶段不会被写成成功。MCP 工具只有被实际调用时才写入语义事件；它不会替代 hooks，也不会自动抓取完整会话。
 
 ### REST / OpenAPI
 
@@ -226,15 +234,20 @@ Workspace JSON 包含 Task、Subtask、Execution、Event、Decision、Artifact�
 
 重要：SQLite 备份和 Workspace JSON 导出都不包含附件与转录二进制文件，必须另行备份 `attachments/` 和 `transcripts/`。
 
-## 开发
+## 开发与打包
 
 ```bash
-go test ./... -count=1
-go vet ./...
 make build
+make test
+make race
+make vet
+make matrix
+make check
+make package
+make smoke
 ```
 
-Web 构建产物不提交到 Git。新克隆仓库请使用 `make build`，它会先生成前端资源，再通过 `go:embed` 嵌入 Go 二进制。
+Web 构建产物不提交到 Git。新克隆仓库请使用 `make build`，它会先生成前端资源，再通过 `go:embed` 嵌入 Go 二进制。`make package` 生成 macOS/Linux/Windows 的 release-shaped 本地包和 `checksums.txt`；CI 在干净 HOME 中验证首命令、dry-run 和嵌入 Web。`release.yml` 只手动构建 artifact，不创建 Release、不发布包。仓库没有公开 release 证据时，文档和安装脚本不得暗示已有公开发行版。
 
 ## 文档
 

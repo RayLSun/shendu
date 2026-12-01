@@ -658,3 +658,68 @@ func writeTestFile(t *testing.T, path string, data []byte) {
 		t.Fatalf("write %s: %v", path, err)
 	}
 }
+
+type failingRowsAffectedResult struct{}
+
+func (failingRowsAffectedResult) LastInsertId() (int64, error) { return 0, nil }
+func (failingRowsAffectedResult) RowsAffected() (int64, error) {
+	return 0, errors.New("rows affected failure")
+}
+
+func TestRequireRowsAffectedPropagatesError(t *testing.T) {
+	if err := requireRowsAffected(failingRowsAffectedResult{}); err == nil || !strings.Contains(err.Error(), "rows affected failure") {
+		t.Fatalf("requireRowsAffected error = %v, want rows affected failure", err)
+	}
+}
+
+func TestCompleteTaskRollsBackWhenLeaseOrExecutionUpdateFails(t *testing.T) {
+	tests := []struct {
+		name    string
+		trigger string
+	}{
+		{
+			name: "lease update fails",
+			trigger: `CREATE TRIGGER fail_lease_completion BEFORE UPDATE ON leases
+				BEGIN SELECT RAISE(ABORT, 'lease update failure'); END`,
+		},
+		{
+			name: "execution update fails",
+			trigger: `CREATE TRIGGER fail_execution_completion BEFORE UPDATE ON executions
+				BEGIN SELECT RAISE(ABORT, 'execution update failure'); END`,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			st, ctx := newTestStore(t)
+			task := testTask(t, st, "事务回滚大楼")
+			agent := testAgent(t, st, "tx-agent")
+			claim, err := st.ClaimTask(ctx, task.ID, agent.ID, time.Minute, "claim-tx")
+			if err != nil {
+				t.Fatalf("claim: %v", err)
+			}
+			if _, err := st.DB().ExecContext(ctx, test.trigger); err != nil {
+				t.Fatalf("create failure trigger: %v", err)
+			}
+			err = st.CompleteTask(ctx, task.ID, agentActor(agent), "complete-tx")
+			if err == nil {
+				t.Fatal("CompleteTask unexpectedly succeeded despite update failure")
+			}
+			updated, getErr := st.GetTask(ctx, task.ID)
+			if getErr != nil {
+				t.Fatalf("get task after rollback: %v", getErr)
+			}
+			if updated.Status != domain.TaskStatusActive || updated.Progress == 100 {
+				t.Fatalf("task committed despite update failure: %+v", updated)
+			}
+			if got := countRows(t, st, `SELECT COUNT(*) FROM leases WHERE id = ? AND status = ?`, claim.Lease.ID, domain.LeaseActive); got != 1 {
+				t.Fatalf("lease did not roll back, active rows = %d", got)
+			}
+			if got := countRows(t, st, `SELECT COUNT(*) FROM executions WHERE id = ? AND status = ?`, claim.Execution.ID, domain.ExecutionRunning); got != 1 {
+				t.Fatalf("execution did not roll back, running rows = %d", got)
+			}
+			if got := countRows(t, st, `SELECT COUNT(*) FROM events WHERE request_id = ?`, "complete-tx"); got != 0 {
+				t.Fatalf("completion event leaked after rollback: %d", got)
+			}
+		})
+	}
+}
