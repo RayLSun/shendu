@@ -71,11 +71,19 @@
 
 增量文件清单、冲突检查结果和回滚载荷仅保存在仓库外本机验证 artifact 中，不纳入提交。
 
+## 提交与推送
+
+- 修复分支：`Ray-L-Sun/shendu-onboarding-fixes`
+- Branch URL: https://github.com/RayLSun/shendu/tree/Ray-L-Sun/shendu-onboarding-fixes
+- Groundwork commit：`f5d0c2db9156e00c27e87ae0705152cf2db84f73`，https://github.com/RayLSun/shendu/commit/f5d0c2db9156e00c27e87ae0705152cf2db84f73
+- Remediation commit：`33f1c0e4424d8d0f39df99938035fa1eaec0c05a`，https://github.com/RayLSun/shendu/commit/33f1c0e4424d8d0f39df99938035fa1eaec0c05a
+- 原项目 `main` 仍保留用户原有 dirty 状态；远端 `main` 未合并本分支。
+
 ## 未完成/未验证边界
 
 - 未在真实 Hermes 新会话、真实 Codex 新会话或真实 DSH 会话中做端到端验收；当前仅有隔离 fake/临时服务和本机只读契约检查。
 - 未在真实 Windows 实机运行安装脚本和 service smoke；交叉编译成功不等于实机验证。
-- 未 commit/push/开 PR/触发 release workflow/发布公开包。
+- 未创建 PR、未 merge 到 `main`、未触发 release workflow、未发布公开包、未部署。
 - 未修改真实 CODEX_HOME/HERMES/DSH 配置、token、数据库、shell profile、全局安装或既有后台服务。
 
 ## 回滚
