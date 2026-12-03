@@ -54,6 +54,19 @@ type Detection struct {
 	Warnings          []string   `json:"warnings,omitempty"`
 	Ambiguities       []string   `json:"ambiguities,omitempty"`
 	Instructions      []string   `json:"instructions,omitempty"`
+	// NextSteps is the host-specific runbook: what must happen after init, in
+	// order, which steps only the user can perform, and how to verify each.
+	NextSteps []NextStep `json:"next_steps,omitempty"`
+	// InstructionTarget names where the host keeps standing instructions, so
+	// agents keep calling the task tools in later sessions.
+	InstructionTarget string `json:"instruction_target,omitempty"`
+}
+
+// NextStep is one action between "installed" and "verified".
+type NextStep struct {
+	Action     string `json:"action"`
+	UserAction bool   `json:"user_action"`
+	Verify     string `json:"verify"`
 }
 
 // Cold starts on Windows are slow: hermes --version takes ~7s cold and
@@ -123,6 +136,76 @@ func DetectWithOptions(agentName, kind string, options DetectionOptions) Detecti
 }
 
 func detectWithSignals(agentName, kind string, signals capabilitySignals) Detection {
+	detection := detectWithSignalsRaw(agentName, kind, signals)
+	attachNextSteps(&detection, agentName)
+	return detection
+}
+
+// attachNextSteps derives the host runbook from the chosen adapter. Keeping it
+// in one place is what lets the skill stay host-agnostic: it only follows
+// the steps init returns.
+func attachNextSteps(detection *Detection, agentName string) {
+	doctor := "shendu doctor --agent " + agentName + " --json"
+	observed := doctor + " 中 runtime_observed=true"
+	handshake := doctor + " 中 mcp_initialized_at 非空"
+	var steps []NextStep
+	switch detection.Adapter {
+	case "hermes-hooks":
+		steps = []NextStep{
+			{Action: "按 Hermes 提示接受神都 hooks（可用 hermes hooks doctor 检查允许列表）", UserAction: true, Verify: observed},
+			{Action: "新建 Hermes 会话并发送一条消息", UserAction: true, Verify: observed},
+		}
+	case "codex-hooks":
+		steps = []NextStep{
+			{Action: "新建 Codex 会话（当前会话不会热加载 hooks）", UserAction: true, Verify: observed},
+			{Action: "在 Codex 中审查并批准神都 hooks", UserAction: true, Verify: observed},
+		}
+	case "dsh-hooks":
+		steps = []NextStep{
+			{Action: "重启 DSH Desktop（patch 层只在进程启动时读取）", UserAction: true, Verify: observed},
+			{Action: "在 DSH Desktop 的 MCP 设置中添加 server：命令为 shendu 可执行文件绝对路径，参数 mcp --agent " + agentName, UserAction: true, Verify: handshake},
+		}
+	case "codex-mcp", "agent-mcp-manual":
+		steps = []NextStep{
+			{Action: "在该 Agent 的 MCP 配置中注册 shendu mcp --agent " + agentName, UserAction: true, Verify: handshake},
+		}
+	case "process-wrapper":
+		if detection.Kind == "deepseek" {
+			steps = append(steps, NextStep{
+				Action:     "安装 DSH hooks 桥接包 " + dshHooksBridgePlugin + " 到 profiles/node_modules，然后重新运行 init 升级为 A 级",
+				UserAction: true,
+				Verify:     "重新运行 init --auto --dry-run --json 应报告 level=A；随后 " + doctor,
+			})
+		}
+		steps = append(steps, NextStep{
+			Action:     "用 shendu run --agent " + agentName + " --name <显示名称> -- <agent-command> 重新启动 Agent 会话",
+			UserAction: true,
+			Verify:     observed,
+		})
+	}
+	detection.InstructionTarget = "宿主的系统提示或记忆设置"
+	switch detection.Kind {
+	case "codex":
+		detection.InstructionTarget = "仓库 AGENTS.md 或 ~/.codex/AGENTS.md"
+	case "hermes":
+		detection.InstructionTarget = "Hermes 的 SOUL.md"
+	}
+	steps = append(steps, NextStep{
+		Action:     "把常驻指令片段加入 " + detection.InstructionTarget + "，让后续会话持续调用任务工具",
+		UserAction: true,
+		Verify:     "新会话中 Agent 在任务开始时调用 task_context、结束前调用 task_handoff",
+	})
+	if detection.IdentityStatus == "unknown" || detection.IdentityStatus == "ambiguous" {
+		steps = append([]NextStep{{
+			Action:     "显式提供 --agent NAME --kind KIND，或清理冲突的品牌环境变量",
+			UserAction: true,
+			Verify:     "init --auto --dry-run --json 报告 identity_status=confirmed",
+		}}, steps...)
+	}
+	detection.NextSteps = steps
+}
+
+func detectWithSignalsRaw(agentName, kind string, signals capabilitySignals) Detection {
 	detection := Detection{
 		AgentName:         agentName,
 		Kind:              kind,
