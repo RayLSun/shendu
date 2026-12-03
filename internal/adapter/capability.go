@@ -164,6 +164,7 @@ func attachNextSteps(detection *Detection, agentName string) {
 		steps = []NextStep{
 			{Action: "重启 DSH Desktop（patch 层只在进程启动时读取）", UserAction: true, Verify: observed},
 			{Action: "在 DSH Desktop 的 MCP 设置中添加 server：命令为 shendu 可执行文件绝对路径，参数 mcp --agent " + agentName, UserAction: true, Verify: handshake},
+			{Action: "确认 DSH 已启用 agent-instructions 插件（它读取 AGENTS.md）；若未启用，在 profile 的 patch 层启用后重启", UserAction: true, Verify: "在 DSH 新建会话，询问它是否读取了当前项目的 AGENTS.md"},
 		}
 	case "codex-mcp", "agent-mcp-manual":
 		steps = []NextStep{
@@ -189,6 +190,11 @@ func attachNextSteps(detection *Detection, agentName string) {
 		detection.InstructionTarget = "仓库 AGENTS.md 或 ~/.codex/AGENTS.md"
 	case "hermes":
 		detection.InstructionTarget = "Hermes 的 SOUL.md"
+	case "deepseek":
+		// DSH's agent-instructions plugin loads the same AGENTS.md chain as
+		// Codex: global ~/.dsh/AGENTS.md plus every project directory from
+		// the .git root down to the working directory.
+		detection.InstructionTarget = "项目根目录的 AGENTS.md（与 Codex 共用）或 ~/.dsh/AGENTS.md"
 	}
 	steps = append(steps, NextStep{
 		Action:     "把常驻指令片段加入 " + detection.InstructionTarget + "，让后续会话持续调用任务工具",

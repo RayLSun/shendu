@@ -46,6 +46,9 @@ func TestEveryDetectionPathCarriesNextSteps(t *testing.T) {
 	requireUserStep(t, paths["hermes A"].NextSteps, "hooks")
 	requireUserStep(t, paths["codex A"].NextSteps, "新建")
 	requireUserStep(t, paths["dsh A"].NextSteps, "重启")
+	if !strings.Contains(paths["dsh A"].InstructionTarget, "AGENTS.md") {
+		t.Fatalf("DSH instruction target must name AGENTS.md: %q", paths["dsh A"].InstructionTarget)
+	}
 	requireUserStep(t, paths["dsh wrapper"].NextSteps, "桥接")
 	if !strings.Contains(stepsText(paths["generic B"].NextSteps), "shendu run") {
 		t.Fatalf("wrapper path must point at shendu run: %+v", paths["generic B"].NextSteps)
