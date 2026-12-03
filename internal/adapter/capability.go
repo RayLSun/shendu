@@ -56,8 +56,11 @@ type Detection struct {
 	Instructions      []string   `json:"instructions,omitempty"`
 }
 
-var commandProbeTimeout = 2 * time.Second
-var capabilityProbeTimeout = 6 * time.Second
+// Cold starts on Windows are slow: hermes --version takes ~7s cold and
+// hermes hooks --help ~2.5s warm, so a 2s budget made A-level detection
+// depend on whether the interpreter cache happened to be warm.
+var commandProbeTimeout = 10 * time.Second
+var capabilityProbeTimeout = 30 * time.Second
 
 // DetectionOptions carries explicit user intent. Explicit values select what to
 // inspect, but never become capability evidence until the corresponding probe
@@ -364,7 +367,13 @@ func detectWithSignals(agentName, kind string, signals capabilitySignals) Detect
 		// Codex-dialect hooks file; without the bridge package installed it
 		// falls through to the plain process wrapper.
 		if !signals.DSHHooksBridge {
-			return detectProcessWrapper(detection, agentName, signals)
+			detection = detectProcessWrapper(detection, agentName, signals)
+			detection.Warnings = append(detection.Warnings,
+				"未找到 DSH hooks 桥接包 "+dshHooksBridgePlugin+"（查找 "+filepath.Join(DSHHome(), "profiles", "node_modules")+"）；当前只能 B 级。")
+			detection.Instructions = append([]string{
+				"安装 " + dshHooksBridgePlugin + " 到 DSH 的 profiles/node_modules 后重新运行 `shendu init --auto --agent " + agentName + " --kind deepseek`，即可升级为 A 级 hooks。",
+			}, detection.Instructions...)
+			return detection
 		}
 		detection.ConfigPaths = []string{DSHPatchPath()}
 		detection.Level = LevelA
@@ -990,6 +999,11 @@ func NormalizeKind(kind, agentName string) string {
 func HermesConfigPath() string {
 	if value := strings.TrimSpace(os.Getenv("HERMES_CONFIG")); value != "" {
 		return value
+	}
+	// The Hermes installer sets HERMES_HOME and Hermes reads config.yaml from
+	// there; ~/.hermes/config.yaml may be a stale file from an older install.
+	if value := strings.TrimSpace(os.Getenv("HERMES_HOME")); value != "" {
+		return filepath.Join(value, "config.yaml")
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {

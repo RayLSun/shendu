@@ -49,10 +49,16 @@ func TestDetectDeepSeekWithHooksBridgeIsLevelAWithoutSessionEnd(t *testing.T) {
 	}
 }
 
-func TestDetectDeepSeekWithoutBridgeStaysWrapper(t *testing.T) {
+func TestDetectDeepSeekWithoutBridgeStaysWrapperAndExplainsUpgrade(t *testing.T) {
 	detection := detectWithSignals("deepseek-harness", "deepseek", capabilitySignals{})
 	if detection.Adapter != "process-wrapper" || detection.Level != LevelB {
 		t.Fatalf("detection = %s/%s, want B/process-wrapper", detection.Level, detection.Adapter)
+	}
+	if !strings.Contains(strings.Join(detection.Warnings, " "), dshHooksBridgePlugin) {
+		t.Fatalf("warnings must name the missing bridge: %v", detection.Warnings)
+	}
+	if !strings.Contains(strings.Join(detection.Instructions, " "), "A 级") {
+		t.Fatalf("instructions must explain how to reach A level: %v", detection.Instructions)
 	}
 }
 
