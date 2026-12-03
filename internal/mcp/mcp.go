@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 
 	"github.com/RayLSun/shendu/pkg/client"
 	"github.com/RayLSun/shendu/pkg/model"
@@ -21,6 +22,12 @@ const protocolVersion = "2024-11-05"
 type Server struct {
 	Client  *client.Client
 	Version string
+	// OnInitialize runs once when a host completes the MCP handshake. It is
+	// the only proof that a real host spawned this server, so callers use it
+	// to record that MCP registration actually works end to end.
+	OnInitialize func()
+
+	initializeOnce sync.Once
 }
 
 func New(apiClient *client.Client, version string) *Server {
@@ -90,6 +97,11 @@ func (s *Server) dispatch(ctx context.Context, request rpcRequest) (rpcResponse,
 	}
 	switch request.Method {
 	case "initialize":
+		s.initializeOnce.Do(func() {
+			if s.OnInitialize != nil {
+				s.OnInitialize()
+			}
+		})
 		response.Result = map[string]any{
 			"protocolVersion": protocolVersion,
 			"capabilities":    map[string]any{"tools": map[string]any{}},

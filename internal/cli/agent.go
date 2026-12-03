@@ -509,7 +509,10 @@ type doctorReport struct {
 	CredentialFound bool              `json:"credential_found"`
 	Authenticated   bool              `json:"authenticated"`
 	CredentialPath  string            `json:"credential_path,omitempty"`
-	Error           string            `json:"error,omitempty"`
+	// MCPInitializedAt is set once a real host has completed the MCP
+	// handshake with `shendu mcp` for this agent; nil means not observed.
+	MCPInitializedAt *time.Time `json:"mcp_initialized_at,omitempty"`
+	Error            string     `json:"error,omitempty"`
 }
 
 func runDoctor(args []string) error {
@@ -542,6 +545,11 @@ func runDoctor(args []string) error {
 	fmt.Printf("凭证存在: %v\n", report.CredentialFound)
 	fmt.Printf("认证有效: %v\n", report.Authenticated)
 	fmt.Printf("凭证路径: %s\n", report.CredentialPath)
+	if report.MCPInitializedAt != nil {
+		fmt.Printf("MCP 握手已由宿主完成: %s\n", report.MCPInitializedAt.Format(time.RFC3339))
+	} else {
+		fmt.Println("MCP 握手已由宿主完成: 否（尚未观察到宿主拉起 shendu mcp）")
+	}
 	if report.Error != "" {
 		fmt.Printf("诊断: %s\n", report.Error)
 	}
@@ -581,6 +589,9 @@ func buildDoctorReportForDetection(detection adapter.Detection, baseURL string) 
 		}
 	} else {
 		report.Error = err.Error()
+	}
+	if at, ok := readMCPInitialized(agentName); ok {
+		report.MCPInitializedAt = &at
 	}
 	return report
 }

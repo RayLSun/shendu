@@ -2,11 +2,13 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/RayLSun/shendu/internal/outbox"
 	sdclient "github.com/RayLSun/shendu/pkg/client"
@@ -76,4 +78,41 @@ func flushOutbox() error {
 		fmt.Fprintf(os.Stderr, "shendu: outbox replay stopped, %d events still spooled: %v\n", box.Count(), err)
 	}
 	return err
+}
+
+// mcpInitializedRecord is written when a host completes the MCP handshake
+// with `shendu mcp`. Its presence is the server-side proof that the Agent
+// actually spawned and initialised the MCP server.
+type mcpInitializedRecord struct {
+	Agent         string    `json:"agent"`
+	BaseURL       string    `json:"base_url"`
+	InitializedAt time.Time `json:"initialized_at"`
+	PID           int       `json:"pid"`
+}
+
+func mcpInitializedPath(agentName string) string {
+	return filepath.Join(configDir(), "agents", agentName+".mcp-initialized.json")
+}
+
+func markMCPInitialized(agentName, baseURL string) error {
+	if err := os.MkdirAll(filepath.Dir(mcpInitializedPath(agentName)), 0o700); err != nil {
+		return err
+	}
+	data, err := json.Marshal(mcpInitializedRecord{Agent: agentName, BaseURL: strings.TrimRight(baseURL, "/"), InitializedAt: time.Now().UTC(), PID: os.Getpid()})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(mcpInitializedPath(agentName), data, 0o600)
+}
+
+func readMCPInitialized(agentName string) (time.Time, bool) {
+	data, err := os.ReadFile(mcpInitializedPath(agentName))
+	if err != nil {
+		return time.Time{}, false
+	}
+	var record mcpInitializedRecord
+	if err := json.Unmarshal(data, &record); err != nil || record.InitializedAt.IsZero() {
+		return time.Time{}, false
+	}
+	return record.InitializedAt, true
 }

@@ -68,6 +68,35 @@ description: Initialize Shendu for the current agent. Use when the user asks to 
 
 当前 Agent 只能使用 B 级进程包装。向用户展示初始化报告中的 `shendu run` 命令，并说明必须由 `shendu run` 作为父进程重新启动会话。
 
+## 按宿主完成 MCP 接入
+
+MCP 让当前 Agent 拥有 `task_context`、`task_checkpoint`、`task_handoff` 等工具，是日常语义推送的通道。初始化通过后按宿主处理：
+
+- **Codex**：`init` 在 `codex mcp --help` 验证通过时会自动注册；未注册时执行报告中的 `codex mcp add shendu -- {{SHENDU_EXECUTABLE}} mcp --agent <agent>`。
+- **Hermes**：在 Hermes `config.yaml` 的 `mcp_servers` 下添加 stdio server `shendu`，命令为 `{{SHENDU_EXECUTABLE}} mcp --agent <agent>`。修改前备份文件，保留用户已有字段。
+- **DSH Desktop（Electron）**：其配置由应用独占管理，命令行无法读写，不要尝试修改其 profile 或用 `dsh --patch` 绕过。向用户给出精确操作：打开 DSH Desktop 的 MCP 设置，新增 server，命令填 `{{SHENDU_EXECUTABLE}}` 的绝对路径，参数填 `mcp --agent deepseek-harness`，保存后重启 DSH Desktop。用户的口头确认不算完成，继续下一步验证。
+- **其他宿主**：只展示 shell-safe 注册命令，不修改未知配置。
+
+## 验证 MCP 握手（必须）
+
+在 Agent 会话中运行 `{{SHENDU_EXECUTABLE}} doctor --agent <agent> --json`：
+
+- `mcp_initialized_at` 非空：宿主确实拉起了 `shendu mcp` 并完成握手，MCP 接入完成。
+- 为空：宿主尚未拉起 MCP。请用户新建会话或重启宿主后再次运行 `doctor`；不要声称 MCP 已可用。
+
+不要为了"测试"而手动运行 `shendu mcp`：那也会产生握手标记，让验证失真。
+
+## 安装常驻指令（日常自动推送的保证）
+
+hooks 负责 session / turn 生命周期事件的自动上报；检查点、决策和交接需要 Agent 主动调用工具，这依赖宿主的常驻指令。把下面片段提供给用户，并协助加入宿主的常驻指令（Codex：仓库 `AGENTS.md`；Hermes：`SOUL.md`；DSH：其系统提示或记忆设置）：
+
+```text
+任务跟踪通过 shendu MCP 工具进行：
+- 开始任务前先 task_context 读取最新交接；需要写入时 task_claim 领取租约。
+- 阶段性进展写 task_checkpoint；关键选择写 decision_record。
+- 结束会话前必须 task_handoff：已完成、未完成、失败尝试、风险、下一步。
+```
+
 ## 安全边界
 
 - 不修改未知 Agent 配置。

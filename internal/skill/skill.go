@@ -67,6 +67,12 @@ func TargetDir(agentName string) (string, error) {
 		return filepath.Join(root, "skills", skillName), nil
 	case "claude", "claude-code":
 		return filepath.Join(home, ".claude", "skills", skillName), nil
+	case "hermes":
+		root := strings.TrimSpace(os.Getenv("HERMES_HOME"))
+		if root == "" {
+			root = filepath.Join(home, ".hermes")
+		}
+		return filepath.Join(root, "skills", skillName), nil
 	default:
 		return "", fmt.Errorf("unknown agent %q; pass --target-dir explicitly", agentName)
 	}

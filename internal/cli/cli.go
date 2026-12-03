@@ -669,6 +669,8 @@ func runMCP(args []string) error {
 		}
 	}
 	server := mcp.New(sdclient.New(cfg.BaseURL, cfg.Token), "0.1.0-local")
+	// Record the handshake so `doctor` can prove a real host spawned MCP.
+	server.OnInitialize = func() { _ = markMCPInitialized(*agent, cfg.BaseURL) }
 	return server.Serve(context.Background(), os.Stdin, os.Stdout)
 }
 

@@ -235,3 +235,21 @@ func TestAgentEventUsesStableIdempotencyKey(t *testing.T) {
 		t.Fatalf("structured result = %+v", structured)
 	}
 }
+
+// The handshake hook is the server-side proof that a real host spawned MCP;
+// it must fire exactly once even if a host re-initialises.
+func TestOnInitializeFiresOncePerHostHandshake(t *testing.T) {
+	t.Parallel()
+	server := New(client.New("http://127.0.0.1:1", ""), "test-version")
+	calls := 0
+	server.OnInitialize = func() { calls++ }
+	serveRPC(t, server,
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"initialize","params":{}}`,
+	)
+	if calls != 1 {
+		t.Fatalf("OnInitialize calls = %d, want 1", calls)
+	}
+}

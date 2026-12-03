@@ -99,3 +99,15 @@ func TestInstallDryRunWritesNothing(t *testing.T) {
 		t.Fatalf("dry-run wrote skill file: %v", err)
 	}
 }
+
+func TestTargetDirHermesUsesHermesHome(t *testing.T) {
+	t.Setenv("HERMES_HOME", filepath.Join(t.TempDir(), "hermes-home"))
+	got, err := TargetDir("hermes")
+	if err != nil {
+		t.Fatalf("TargetDir: %v", err)
+	}
+	want := filepath.Join(os.Getenv("HERMES_HOME"), "skills", "shendu-init")
+	if got != want {
+		t.Fatalf("TargetDir(hermes) = %q, want %q", got, want)
+	}
+}

@@ -186,6 +186,8 @@ stdio MCP 是主动语义上报接口，不是 Codex A 级 hooks 的替代品，
 
 注册后必须新建会话；`init` 会分别报告 help、配置安装、initialize、tools/list、tools/call 和事件到达状态，未实际验证的阶段不会被写成成功。MCP 工具只有被实际调用时才写入语义事件；它不会替代 hooks，也不会自动抓取完整会话。
 
+宿主是否真的拉起了 `shendu mcp`，以 `shendu doctor --agent <name> --json` 中的 `mcp_initialized_at` 为准：它在宿主完成 MCP 握手时写入，非空即表示接入已在运行时成立；为空时新建会话或重启宿主后再查。不要手动运行 `shendu mcp` 来“测试”，那会产生同样的握手标记。
+
 ### REST / OpenAPI
 
 本地 REST 基础地址：
