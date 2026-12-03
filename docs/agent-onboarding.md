@@ -120,7 +120,7 @@ make build
 
 | 级别 | 能力 | 记录方式 | 当前状态 |
 |---|---|---|---|
-| A | 原生生命周期 hooks | Adapter 解析 hooks 并转换为标准事件 | Hermes 需版本+hooks 管理契约；Codex 需无 runtime ambiguity、版本门槛、features 和 trusted；当前实测 Codex `0.171.0-alpha.13` |
+| A | 原生生命周期 hooks | Adapter 解析 hooks 并转换为标准事件 | Hermes 需版本+hooks 管理契约；Codex 需无 runtime ambiguity、版本门槛、features 和 trusted；当前实测 Codex `0.171.0-alpha.13`；DSH 需已安装 `@deepseek-ai/dsh-hooks-codex` 桥接 |
 | B | 进程包装器 | `shendu run --agent NAME --name DISPLAY -- <command>` | Generic、DeepSeek、WorkBuddy 默认路径 |
 | C | MCP、CLI、REST 主动上报 | Agent 主动调用 `agent_event` 或任务工具 | 旧 Codex 运行时及其他主动接口宿主 |
 
@@ -202,6 +202,19 @@ SessionEnd        -> session.ended
 运行时，`SessionStart` 只建立 AgentSession，第一条用户 Prompt 才创建或复用 Task 并创建 Execution。hooks 只记录生命周期和有限摘要，不会自动生成语义检查点、决策或交接包。
 
 如果还需要 Agent 主动调用 `task_context`、`task_checkpoint`、`task_handoff` 等工具，可以额外配置 stdio MCP；MCP 是可选主动语义接口，不是 A 级 hooks 的替代品。
+
+### DSH hooks（Desktop）
+
+DSH 通过桥接插件 `@deepseek-ai/dsh-hooks-codex` 支持 Codex 方言的 hooks，事件为 `SessionStart`、`UserPromptSubmit`、`Stop`
+（没有 `SessionEnd`）。桥接从 profile 的 patch 层 `~/.dsh/profiles/<profile>/cordis.patch.yml` 挂载，该文件对 Electron
+独占管理的 `desktop` profile 同样可读写。当桥接包已安装时，`init --auto --agent deepseek-harness` 判为 A 级 `dsh-hooks`：
+
+1. 写入 DSH 专用 hooks 文件 `<配置目录>/dsh/hooks.json`（agent 名为当前 Agent，超时 30 秒，为服务冷启动留出时间）；
+2. 在 patch 层中幂等地加入 `id: shendu-hooks-codex` 的条目，`configPath` 指向该文件；首次修改前备份，保留用户的所有条目；
+3. DSH 只在进程启动时读取 patch 层，安装后必须重启 DSH Desktop，状态为 `restart_required`。
+
+hook 事件由 `shendu hook codex` 发出，运行时验收按 `codex-hooks` 适配器名匹配。profile 名默认 `desktop`，可用 `SHENDU_DSH_PROFILE` 覆盖。
+桥接未安装时回退为 B 级进程包装。
 
 ### B 级进程包装器
 

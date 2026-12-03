@@ -96,6 +96,8 @@ type capabilitySignals struct {
 	CodexRuntime          bool
 	GenericRuntime        bool
 	DSHRuntime            bool
+	DSHHooksBridge        bool
+	DSHHooksBridgePath    string
 	RuntimeConfirmed      bool
 	Ambiguities           []string
 	ProbeCommandErr       string
@@ -357,85 +359,125 @@ func detectWithSignals(agentName, kind string, signals capabilitySignals) Detect
 		}
 		return detection
 
-	default:
-		detection.Adapter = "process-wrapper"
-		detection.Level = LevelB
-		detection.Capabilities = []string{"shell"}
-		detection.TransportModes = []string{"wrapper", "manual"}
-		detection.AutoCoveredEvents = []string{
-			"session.started",
-			"turn.started",
-			"turn.completed",
-			"session.ended",
+	case "deepseek":
+		// DSH exposes lifecycle hooks through a bridge that reads a
+		// Codex-dialect hooks file; without the bridge package installed it
+		// falls through to the plain process wrapper.
+		if !signals.DSHHooksBridge {
+			return detectProcessWrapper(detection, agentName, signals)
 		}
-		detection.UnsupportedParts = []string{
-			"只能覆盖 shendu run 包装的进程开始和结束，不能自动拆分 Agent 内部每轮对话",
-			"完整会话正文仍需显式导入",
-		}
-		nativeMCPReason := firstNonEmpty(signals.MCPCLIReason, "not_attempted")
-		if strings.TrimSpace(signals.BinaryPath) == "" && !signals.MCPCLIAttempted {
-			nativeMCPReason = "no_executable_candidate"
-		}
-		if signals.MCPCLI && signals.MCPCLIReason == "" {
-			nativeMCPReason = "mcp_cli_observed"
-		}
+		detection.ConfigPaths = []string{DSHPatchPath()}
+		detection.Level = LevelA
+		detection.Adapter = "dsh-hooks"
+		detection.AutoInstall = true
+		detection.Capabilities = []string{"hooks", "shell"}
+		detection.TransportModes = []string{"hooks", "manual"}
+		detection.AutoCoveredEvents = []string{"session.started", "turn.started", "turn.completed"}
 		detection.Evidence = append(detection.Evidence, Evidence{
-			Capability:      "native_mcp",
-			Available:       signals.MCPCLI,
-			Source:          "command_probe",
-			Detail:          firstNonEmpty(signals.MCPCLIDetail, "未找到可执行候选，因此未尝试 MCP help"),
-			Attempted:       signals.MCPCLIAttempted,
-			Stage:           firstNonEmpty(signals.MCPCLIStage, "candidate_absent"),
-			Reason:          nativeMCPReason,
-			CandidateSource: firstNonEmpty(signals.CandidateSource, signals.BinarySource),
+			Capability: "hooks",
+			Available:  true,
+			Source:     "filesystem",
+			Detail:     dshHooksBridgePlugin + " is installed; DSH reads it from the profile patch layer",
+			Attempted:  true,
+			Stage:      "bridge_probe",
+			Reason:     "hooks_bridge_observed",
 		})
-		if signals.MCPCLI {
-			detection.Level = LevelC
-			detection.Adapter = "agent-mcp-manual"
-			detection.Capabilities = []string{"mcp", "shell"}
-			detection.TransportModes = []string{"mcp", "manual"}
-			detection.AutoCoveredEvents = []string{}
-			detection.UnsupportedParts = []string{
-				"已探测到 Agent 提供 MCP 命令，但未知宿主的配置格式，init 不会冒险修改其配置",
-				"MCP 工具存在不等于 Agent 会自动调用，也不等于已自动捕获会话",
-				"完整会话正文仍需显式导入",
-			}
-			detection.Warnings = []string{"原生 MCP 仅证明工具接口存在；仍需在 Agent 中注册并实际调用 `shendu mcp`，神都才会收到事件。"}
-			detection.Instructions = []string{
-				"在该 Agent 的 MCP 配置中手动注册：`<绝对路径>/shendu mcp --agent " + agentName + "`。",
-				"确认 MCP initialize、tools/list 和一次 tools/call 成功后，再使用 `shendu doctor --agent " + agentName + "` 检查服务、凭证和认证状态。",
-			}
-			return detection
-		}
-
-		if signals.GenericRuntime || signals.DSHRuntime {
-			detail := "检测到当前 Agent 的运行环境线索，但没有据此推断 MCP 或 hooks 能力"
-			if signals.DSHRuntime {
-				detail = "检测到 DSH_* 运行线索；DSH_NODE_EXECUTABLE 只作 runtime 线索，不能证明 harness CLI 或 MCP"
-			}
-			detection.Evidence = append(detection.Evidence, Evidence{
-				Capability: "agent_runtime",
-				Available:  true,
-				Source:     "environment",
-				Detail:     detail,
-				Attempted:  true,
-				Stage:      "environment_probe",
-				Reason:     "runtime_signal_observed",
-			})
-		}
-		detection.Warnings = []string{
-			"未发现可安全安装的原生生命周期 hooks；init 只能确认 Shell 能力并输出 B 级包装路径。",
-			"Generic/DeepSeek/WorkBuddy 默认保持 B；只有真实可执行的 MCP 命令探测通过时才会升级为 C。",
-		}
-		if signals.DSHRuntime {
-			detection.Warnings = append(detection.Warnings, "DSH 的空缺是“MCP 契约尚未证实”，不是“DSH 不支持 MCP”；当前只提供合法 B/CLI/REST 路径。")
+		detection.UnsupportedParts = []string{
+			"session.ended：DSH 桥接没有该事件，神都不会安装",
+			"完整会话正文：只记录生命周期与结构化摘要，完整转录仍需显式导入",
+			"DSH 只在进程启动时读取 patch 层；安装后必须重启 DSH",
 		}
 		detection.Instructions = []string{
-			"使用 `shendu run --agent " + agentName + " --name \"显示名称\" -- <agent-command>` 启动 Agent，以记录进程生命周期。",
-			"如果该 Agent 原生支持 MCP，可在其配置中手动注册 `shendu mcp --agent " + agentName + "`，并分别验证 initialize、tools/list、tools/call。",
+			"init 会写入 DSH 专用 hooks 文件，并在 " + DSHPatchPath() + " 中挂载 " + dshHooksBridgePlugin + "；只管理 id 为 " + dshManagedPatchID + " 的条目。",
+			"安装后必须重启 DSH Desktop；重启后第一次会话会自动建立会话，第一条消息创建或复用任务楼。",
+		}
+		return detection
+
+	default:
+		return detectProcessWrapper(detection, agentName, signals)
+	}
+}
+
+// detectProcessWrapper is the B-level path shared by unknown hosts and DSH
+// installs that lack the hooks bridge package.
+func detectProcessWrapper(detection Detection, agentName string, signals capabilitySignals) Detection {
+	detection.Adapter = "process-wrapper"
+	detection.Level = LevelB
+	detection.Capabilities = []string{"shell"}
+	detection.TransportModes = []string{"wrapper", "manual"}
+	detection.AutoCoveredEvents = []string{
+		"session.started",
+		"turn.started",
+		"turn.completed",
+		"session.ended",
+	}
+	detection.UnsupportedParts = []string{
+		"只能覆盖 shendu run 包装的进程开始和结束，不能自动拆分 Agent 内部每轮对话",
+		"完整会话正文仍需显式导入",
+	}
+	nativeMCPReason := firstNonEmpty(signals.MCPCLIReason, "not_attempted")
+	if strings.TrimSpace(signals.BinaryPath) == "" && !signals.MCPCLIAttempted {
+		nativeMCPReason = "no_executable_candidate"
+	}
+	if signals.MCPCLI && signals.MCPCLIReason == "" {
+		nativeMCPReason = "mcp_cli_observed"
+	}
+	detection.Evidence = append(detection.Evidence, Evidence{
+		Capability:      "native_mcp",
+		Available:       signals.MCPCLI,
+		Source:          "command_probe",
+		Detail:          firstNonEmpty(signals.MCPCLIDetail, "未找到可执行候选，因此未尝试 MCP help"),
+		Attempted:       signals.MCPCLIAttempted,
+		Stage:           firstNonEmpty(signals.MCPCLIStage, "candidate_absent"),
+		Reason:          nativeMCPReason,
+		CandidateSource: firstNonEmpty(signals.CandidateSource, signals.BinarySource),
+	})
+	if signals.MCPCLI {
+		detection.Level = LevelC
+		detection.Adapter = "agent-mcp-manual"
+		detection.Capabilities = []string{"mcp", "shell"}
+		detection.TransportModes = []string{"mcp", "manual"}
+		detection.AutoCoveredEvents = []string{}
+		detection.UnsupportedParts = []string{
+			"已探测到 Agent 提供 MCP 命令，但未知宿主的配置格式，init 不会冒险修改其配置",
+			"MCP 工具存在不等于 Agent 会自动调用，也不等于已自动捕获会话",
+			"完整会话正文仍需显式导入",
+		}
+		detection.Warnings = []string{"原生 MCP 仅证明工具接口存在；仍需在 Agent 中注册并实际调用 `shendu mcp`，神都才会收到事件。"}
+		detection.Instructions = []string{
+			"在该 Agent 的 MCP 配置中手动注册：`<绝对路径>/shendu mcp --agent " + agentName + "`。",
+			"确认 MCP initialize、tools/list 和一次 tools/call 成功后，再使用 `shendu doctor --agent " + agentName + "` 检查服务、凭证和认证状态。",
 		}
 		return detection
 	}
+
+	if signals.GenericRuntime || signals.DSHRuntime {
+		detail := "检测到当前 Agent 的运行环境线索，但没有据此推断 MCP 或 hooks 能力"
+		if signals.DSHRuntime {
+			detail = "检测到 DSH_* 运行线索；DSH_NODE_EXECUTABLE 只作 runtime 线索，不能证明 harness CLI 或 MCP"
+		}
+		detection.Evidence = append(detection.Evidence, Evidence{
+			Capability: "agent_runtime",
+			Available:  true,
+			Source:     "environment",
+			Detail:     detail,
+			Attempted:  true,
+			Stage:      "environment_probe",
+			Reason:     "runtime_signal_observed",
+		})
+	}
+	detection.Warnings = []string{
+		"未发现可安全安装的原生生命周期 hooks；init 只能确认 Shell 能力并输出 B 级包装路径。",
+		"Generic/DeepSeek/WorkBuddy 默认保持 B；只有真实可执行的 MCP 命令探测通过时才会升级为 C。",
+	}
+	if signals.DSHRuntime {
+		detection.Warnings = append(detection.Warnings, "DSH 的空缺是“MCP 契约尚未证实”，不是“DSH 不支持 MCP”；当前只提供合法 B/CLI/REST 路径。")
+	}
+	detection.Instructions = []string{
+		"使用 `shendu run --agent " + agentName + " --name \"显示名称\" -- <agent-command>` 启动 Agent，以记录进程生命周期。",
+		"如果该 Agent 原生支持 MCP，可在其配置中手动注册 `shendu mcp --agent " + agentName + "`，并分别验证 initialize、tools/list、tools/call。",
+	}
+	return detection
 }
 
 func probeCapabilitySignals(agentName, kind string) capabilitySignals {
@@ -449,6 +491,9 @@ func probeCapabilitySignalsWithOptions(agentName, kind string, options Detection
 		GenericRuntime: hasAnyEnv("DEEPSEEK_HOME", "DEEPSEEK_SESSION_ID", "WORKBUDDY_HOME", "WORKBUDDY_SESSION_ID"),
 		DSHRuntime:     hasAnyEnv("DSH_INSTALL_DIR", "DSH_NODE_EXECUTABLE", "DSH_HOME", "DSH_PROFILE"),
 		DryRun:         options.DryRun,
+	}
+	if kind == "deepseek" || isDSHIdentity(agentName) {
+		signals.DSHHooksBridge = DSHHooksBridgeInstalled()
 	}
 
 	candidates, executableAmbiguity := capabilityExecutableCandidates(agentName, kind, options.ExplicitExecutable)

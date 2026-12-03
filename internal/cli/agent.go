@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -201,6 +202,13 @@ func installedAdapterFor(ctx context.Context, detection adapter.Detection, dryRu
 			return nil, err
 		}
 		return &result, nil
+	case "dsh-hooks":
+		hooksPath := filepath.Join(configDir(), "dsh", "hooks.json")
+		result, err := adapter.InstallDSHHooks(hooksPath, adapter.DSHPatchPath(), agentName, executable, dryRun)
+		if err != nil {
+			return nil, err
+		}
+		return &result, nil
 	default:
 		return nil, fmt.Errorf("unsupported auto-install adapter %q", detection.Adapter)
 	}
@@ -363,6 +371,16 @@ func runInit(args []string) error {
 	return nil
 }
 
+// runtimeEventAdapter maps an installed adapter to the adapter name its
+// hooks stamp on events. DSH hooks run through `shendu hook codex`, so their
+// events carry the codex adapter name.
+func runtimeEventAdapter(installed string) string {
+	if installed == "dsh-hooks" {
+		return "codex-hooks"
+	}
+	return installed
+}
+
 func initStatus(report attachReport) string {
 	detection := report.Detection
 	if detection.Adapter == "agent-mcp-manual" {
@@ -380,7 +398,7 @@ func initStatus(report attachReport) string {
 		}
 		return "ready"
 	}
-	if detection.Adapter == "hermes-hooks" {
+	if detection.Adapter == "hermes-hooks" || detection.Adapter == "dsh-hooks" {
 		if report.Install != nil && report.Install.Changed {
 			return "restart_required"
 		}
@@ -1342,7 +1360,7 @@ func fetchRuntimeObservation(report attachReport) domain.AgentRuntimeObservation
 	}
 	timeoutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	observation, err := sdclient.New(cfg.BaseURL, cfg.Token).GetAgentRuntimeObservation(timeoutCtx, report.Detection.AgentName, report.Detection.Adapter, currentAgentSessionID(report.Detection.Kind), time.Now().UTC().Add(-10*time.Minute))
+	observation, err := sdclient.New(cfg.BaseURL, cfg.Token).GetAgentRuntimeObservation(timeoutCtx, report.Detection.AgentName, runtimeEventAdapter(report.Detection.Adapter), currentAgentSessionID(report.Detection.Kind), time.Now().UTC().Add(-10*time.Minute))
 	if err != nil {
 		return domain.AgentRuntimeObservation{Agent: report.Detection.AgentName, Adapter: report.Detection.Adapter, Reason: "query_error: " + err.Error()}
 	}

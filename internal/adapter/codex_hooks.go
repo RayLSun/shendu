@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -45,6 +46,15 @@ func CodexHooksPath() string {
 // other hooks and unknown JSON fields.
 func InstallCodexHooks(configPath, agentName, executable string, dryRun bool) (InstallResult, error) {
 	configPath = firstNonEmpty(configPath, CodexHooksPath())
+	return installCodexHooks(configPath, agentName, executable, dryRun, codexHookEvents, 3, "Codex lifecycle hooks -> shendu hook codex")
+}
+
+// installCodexHooks writes a Codex-dialect hooks file. DSH consumes the same
+// dialect through its hooks bridge, with its own event set and timeout.
+func installCodexHooks(configPath, agentName, executable string, dryRun bool, events []struct {
+	hook  string
+	event string
+}, timeout int, description string) (InstallResult, error) {
 	agentName = firstNonEmpty(agentName, "codex")
 	if err := ValidateAgentName(agentName); err != nil {
 		return InstallResult{}, err
@@ -88,17 +98,16 @@ func InstallCodexHooks(configPath, agentName, executable string, dryRun bool) (I
 		return result, err
 	}
 
-	for _, mapping := range codexHookEvents {
+	for _, mapping := range events {
 		posixCommand := posixExecutable + " hook codex --agent " + posixAgent + " " + codexManagedMarker + " --event " + mapping.event
 		windowsCommand := windowsExecutable + " hook codex --agent " + windowsAgent + " " + codexManagedMarker + " --event " + mapping.event
 		desired := map[string]any{
 			"type":           "command",
 			"command":        posixCommand,
 			"commandWindows": windowsCommand,
-			// Codex currently clamps SessionEnd to 3 seconds. Keep every
-			// lifecycle hook within that budget so runtime logs stay clean and
-			// the same generated contract works across supported versions.
-			"timeout":       json.Number("3"),
+			// Codex clamps SessionEnd to 3 seconds; DSH gets a larger budget
+			// because a cold hook may have to start the local server first.
+			"timeout":       json.Number(strconv.Itoa(timeout)),
 			"statusMessage": "Recording to ShenDu",
 		}
 		changed, err := upsertCodexHook(hooks, mapping.hook, desired)
@@ -108,7 +117,7 @@ func InstallCodexHooks(configPath, agentName, executable string, dryRun bool) (I
 		result.Changed = result.Changed || changed
 		result.Commands = append(result.Commands, posixCommand)
 	}
-	result.Description = "Codex lifecycle hooks -> shendu hook codex"
+	result.Description = description
 	if !result.Changed || dryRun {
 		return result, nil
 	}

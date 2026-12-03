@@ -192,7 +192,9 @@ def main():
         assert trust["attempted"] is False
         record("explicit Codex runtime A with deferred dry-run trust")
 
-        dsh_env = clean_env(root / "dsh")
+        # Isolate from a host that really has the bridge installed; without it
+        # DSH would be A level here and the wrapper path would never be exercised.
+        dsh_env = clean_env(root / "dsh", {"DSH_HOME": str(root / "dsh" / "no-bridge")})
         dsh_root = root / "dsh" / "install"
         dsh_bin = dsh_root / "runtime" / "cli" / "bin" / "dsh"
         dsh_bin.parent.mkdir(parents=True)
@@ -203,6 +205,19 @@ def main():
         mcp = next(item for item in report["detection"]["evidence"] if item["capability"] == "native_mcp")
         assert mcp["reason"] == "execution_failed" and mcp["attempted"] is True
         record("DSH install-dir launcher reports unverified MCP, not unsupported")
+
+        bridge_home = root / "dsh-bridge"
+        bridge_pkg = bridge_home / "profiles" / "node_modules" / "@deepseek-ai" / "dsh-hooks-codex"
+        bridge_pkg.mkdir(parents=True)
+        (bridge_pkg / "package.json").write_text('{"name":"@deepseek-ai/dsh-hooks-codex"}', encoding="utf-8")
+        bridge_env = clean_env(root / "dsh-bridge-env", {"DSH_HOME": str(bridge_home), "SHENDU_DSH_PROFILE": "desktop"})
+        report = run_json(binary, ["init", "--auto", "--dry-run", "--json", "--agent", "deepseek-harness", "--kind", "deepseek", "--url", "http://127.0.0.1:1", "--no-start", "--cwd", str(project)], bridge_env)
+        detection = report["detection"]
+        assert detection["level"] == "A" and detection["adapter"] == "dsh-hooks", detection
+        assert "session.ended" not in detection["auto_covered_events"]
+        assert detection["config_paths"] and detection["config_paths"][0].endswith("cordis.patch.yml")
+        assert not (bridge_home / "profiles" / "desktop" / "cordis.patch.yml").exists()
+        record("DSH hooks bridge: dry-run reports A level and writes nothing")
 
         hermes_root = root / "hermes"
         hermes_env = clean_env(hermes_root)
@@ -223,6 +238,22 @@ def main():
         assert third["status"] == "ready", third
         assert third["verification"]["runtime_observed"] is True
         record("Hermes repeat-init verification then fresh real hook event unlocks ready")
+
+        dsh_patch = bridge_home / "profiles" / "desktop" / "cordis.patch.yml"
+        dsh_patch.parent.mkdir(parents=True, exist_ok=True)
+        dsh_patch.write_text("- id: llm-pi-ai\n  name: \"@deepseek-ai/dsh-llm-pi-ai\"\n  config:\n    providers: {}\n", encoding="utf-8")
+        bridge_env["SHENDU_URL"] = service_url
+        installed = run_json(binary, ["init", "--auto", "--json", "--agent", "deepseek-harness", "--kind", "deepseek", "--cwd", str(project)], bridge_env)
+        assert installed["status"] == "restart_required" and installed["install"]["changed"] is True, installed
+        patch_text = dsh_patch.read_text(encoding="utf-8")
+        assert "llm-pi-ai" in patch_text and "shendu-hooks-codex" in patch_text and "@deepseek-ai/dsh-hooks-codex" in patch_text, patch_text
+        hooks_file = Path(bridge_env["SHENDU_CONFIG_DIR"]) / "dsh" / "hooks.json"
+        hooks_text = hooks_file.read_text(encoding="utf-8")
+        assert '"SessionEnd"' not in hooks_text and '"timeout": 30' in hooks_text, hooks_text
+        again = run_json(binary, ["init", "--auto", "--json", "--agent", "deepseek-harness", "--kind", "deepseek", "--cwd", str(project)], bridge_env)
+        assert again["install"]["changed"] is False, again
+        assert list(dsh_patch.parent.glob("cordis.patch.yml.shendu-backup-*")), "patch backup missing"
+        record("DSH hooks bridge: real init mounts patch entry, preserves user config, idempotent")
 
         status = run_json(binary, ["service", "status", "--json", "--url", service_url], hermes_env)
         assert status["managed"] is True and status["health"]["compatible"] is True
