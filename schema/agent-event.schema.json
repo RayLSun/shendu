@@ -1,0 +1,575 @@
+{
+  "$defs": {
+    "AgentEventSession": {
+      "additionalProperties": false,
+      "properties": {
+        "external_session_id": {
+          "type": "string"
+        },
+        "external_turn_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "external_session_id"
+      ],
+      "type": "object"
+    },
+    "AgentEventSource": {
+      "additionalProperties": false,
+      "properties": {
+        "adapter": {
+          "type": "string"
+        },
+        "agent": {
+          "type": "string"
+        },
+        "agent_version": {
+          "type": "string"
+        },
+        "capabilities": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "host_id": {
+          "type": "string"
+        },
+        "platform": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "adapter",
+        "agent"
+      ],
+      "type": "object"
+    },
+    "AgentEventWorkspace": {
+      "additionalProperties": false,
+      "properties": {
+        "cwd": {
+          "type": "string"
+        },
+        "project_key": {
+          "type": "string"
+        },
+        "project_root": {
+          "type": "string"
+        },
+        "project_title": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$id": "urn:shendu:schema:agent-event:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "event_type": {
+            "const": "session.started"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "additionalProperties": true,
+            "description": "No keys are read. Opens an AgentSession without creating a building or room.",
+            "type": "object"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event_type": {
+            "const": "turn.started"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "command": {
+              "description": "Process wrapper only: the wrapped command.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "district": {
+              "description": "City district for the auto-created building.",
+              "type": "string"
+            },
+            "project_title": {
+              "description": "Building title override (checked first).",
+              "type": "string"
+            },
+            "scale": {
+              "description": "Building scale for the auto-created building.",
+              "type": "string"
+            },
+            "started_at": {
+              "description": "Process wrapper only: start timestamp.",
+              "type": "string"
+            },
+            "summary": {
+              "description": "First turn: becomes the building summary when the Task is auto-created.",
+              "type": "string"
+            },
+            "task_id": {
+              "description": "Existing Task to attach to. Without it the server creates or reuses a Task from the project anchor.",
+              "type": "string"
+            },
+            "task_title": {
+              "description": "Building title override (checked second).",
+              "type": "string"
+            },
+            "title": {
+              "description": "Building title override (checked third). Falls back to the project directory name.",
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event_type": {
+            "const": "turn.completed"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "assistant_response": {
+              "description": "Fallback for summary.",
+              "type": "string"
+            },
+            "progress": {
+              "description": "Task progress percentage.",
+              "maximum": 100,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "status": {
+              "description": "Task status; only applied together with progress.",
+              "enum": [
+                "planned",
+                "ready",
+                "active",
+                "blocked",
+                "review",
+                "done",
+                "archived"
+              ],
+              "type": "string"
+            },
+            "summary": {
+              "description": "Execution summary. Falls back to assistant_response.",
+              "type": "string"
+            },
+            "task_id": {
+              "description": "Existing Task to attach to. Without it the server creates or reuses a Task from the project anchor.",
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event_type": {
+            "const": "session.ended"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "error": {
+              "description": "Wrapper/hook failure description, kept on the timeline.",
+              "type": "string"
+            },
+            "exit_code": {
+              "description": "Wrapped process exit code, kept on the timeline.",
+              "type": "integer"
+            },
+            "task_id": {
+              "description": "Existing Task to attach to. Without it the server creates or reuses a Task from the project anchor.",
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event_type": {
+            "const": "checkpoint.recorded"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "progress": {
+              "description": "Task progress percentage.",
+              "maximum": 100,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "status": {
+              "description": "Task status. Applied with progress, or alone when progress is absent.",
+              "enum": [
+                "planned",
+                "ready",
+                "active",
+                "blocked",
+                "review",
+                "done",
+                "archived"
+              ],
+              "type": "string"
+            },
+            "summary": {
+              "description": "Execution summary.",
+              "type": "string"
+            },
+            "task_id": {
+              "description": "Existing Task to attach to. Without it the server creates or reuses a Task from the project anchor.",
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event_type": {
+            "const": "subtask.created"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "description": {
+                "description": "Subtask description.",
+                "maxLength": 4000,
+                "type": "string"
+              },
+              "status": {
+                "description": "Defaults to planned.",
+                "enum": [
+                  "planned",
+                  "ready",
+                  "active",
+                  "blocked",
+                  "review",
+                  "done"
+                ],
+                "type": "string"
+              },
+              "task_id": {
+                "description": "Existing Task to attach to. Without it the server creates or reuses a Task from the project anchor.",
+                "type": "string"
+              },
+              "title": {
+                "description": "Subtask title.",
+                "maxLength": 240,
+                "type": "string"
+              }
+            },
+            "required": [
+              "title"
+            ],
+            "type": "object"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event_type": {
+            "const": "subtask.updated"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "description": {
+                "description": "New description.",
+                "maxLength": 4000,
+                "type": "string"
+              },
+              "status": {
+                "description": "done stamps completed_at.",
+                "enum": [
+                  "planned",
+                  "ready",
+                  "active",
+                  "blocked",
+                  "review",
+                  "done"
+                ],
+                "type": "string"
+              },
+              "subtask_id": {
+                "description": "Subtask to update.",
+                "type": "string"
+              },
+              "task_id": {
+                "description": "Existing Task to attach to. Without it the server creates or reuses a Task from the project anchor.",
+                "type": "string"
+              },
+              "title": {
+                "description": "New title.",
+                "maxLength": 240,
+                "type": "string"
+              }
+            },
+            "required": [
+              "subtask_id"
+            ],
+            "type": "object"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event_type": {
+            "const": "decision.recorded"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "context": {
+              "description": "Why it mattered.",
+              "maxLength": 8000,
+              "type": "string"
+            },
+            "decision": {
+              "description": "What was decided.",
+              "maxLength": 8000,
+              "type": "string"
+            },
+            "kind": {
+              "description": "Decision kind.",
+              "type": "string"
+            },
+            "rationale": {
+              "description": "Why this option.",
+              "maxLength": 8000,
+              "type": "string"
+            },
+            "task_id": {
+              "description": "Existing Task to attach to. Without it the server creates or reuses a Task from the project anchor.",
+              "type": "string"
+            },
+            "title": {
+              "description": "Decision title.",
+              "maxLength": 240,
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event_type": {
+            "const": "artifact.registered"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "kind": {
+              "description": "Artifact kind.",
+              "type": "string"
+            },
+            "task_id": {
+              "description": "Existing Task to attach to. Without it the server creates or reuses a Task from the project anchor.",
+              "type": "string"
+            },
+            "title": {
+              "description": "Artifact title.",
+              "maxLength": 240,
+              "type": "string"
+            },
+            "uri": {
+              "description": "File path or URL.",
+              "maxLength": 4000,
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event_type": {
+            "const": "handoff.created"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "blockers": {
+                "description": "Current blockers.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "completed": {
+                "description": "Finished items.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "failed_attempts": {
+                "description": "Approaches already tried and rejected.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "goal": {
+                "description": "Task goal for the next Agent.",
+                "maxLength": 4000,
+                "type": "string"
+              },
+              "important_files": {
+                "description": "Entry points and files.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "in_progress": {
+                "description": "Items underway.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "next_actions": {
+                "description": "Concrete next steps.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "risks": {
+                "description": "Known risks.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "status_summary": {
+                "description": "Where the work stands.",
+                "maxLength": 8000,
+                "type": "string"
+              },
+              "task_id": {
+                "description": "Existing Task to attach to. Without it the server creates or reuses a Task from the project anchor.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "goal",
+              "status_summary"
+            ],
+            "type": "object"
+          }
+        }
+      }
+    }
+  ],
+  "description": "Unified lifecycle event written by an Agent through hooks, CLI, REST or MCP. session.started only opens a session; the first other event creates or reuses the Task building unless payload.task_id names an existing one.",
+  "properties": {
+    "event_id": {
+      "type": "string"
+    },
+    "event_type": {
+      "description": "Closed set of accepted event types.",
+      "enum": [
+        "session.started",
+        "turn.started",
+        "turn.completed",
+        "session.ended",
+        "checkpoint.recorded",
+        "subtask.created",
+        "subtask.updated",
+        "decision.recorded",
+        "artifact.registered",
+        "handoff.created"
+      ],
+      "type": "string"
+    },
+    "idempotency_key": {
+      "type": "string"
+    },
+    "occurred_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "payload": {
+      "type": "object"
+    },
+    "schema_version": {
+      "description": "Defaults to 1.0.",
+      "enum": [
+        "1",
+        "1.0"
+      ],
+      "type": "string"
+    },
+    "session": {
+      "$ref": "#/$defs/AgentEventSession"
+    },
+    "source": {
+      "$ref": "#/$defs/AgentEventSource"
+    },
+    "workspace": {
+      "$ref": "#/$defs/AgentEventWorkspace"
+    }
+  },
+  "required": [
+    "event_type",
+    "source",
+    "session"
+  ],
+  "title": "Shendu Agent Event",
+  "type": "object"
+}

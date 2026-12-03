@@ -71,11 +71,12 @@ REST/SDK ───HTTP──┘             |
 ```text
 cmd/shendu/              程序入口
 internal/adapter/        Agent 能力探测、生命周期事件翻译和配置安装
-internal/api/            HTTP 路由、认证、SSE、静态资源
+internal/api/            HTTP 路由、认证、SSE、静态资源；store.go 定义 API 依赖的 Store 接口
 internal/cli/            CLI、自动启动、凭证管理、备份命令
 internal/city/           确定性城市布局与依赖道路数据
 internal/domain/         领域模型和请求/响应结构
 internal/mcp/            stdio MCP Server 和工具定义
+internal/schemagen/       从 pkg/model 生成 Agent Event JSON Schema
 internal/store/          SQLite schema、读写、租约、附件、备份、导入导出
 internal/webui/          Web 构建产物嵌入
 pkg/client/              Go SDK
@@ -83,6 +84,7 @@ pkg/model/               SDK 数据模型
 web/                     React/Vite + 程序化 SVG 等距渲染前端
 docs/                    产品、接入和架构文档
 openapi.yaml             OpenAPI 源文件
+schema/agent-event.schema.json  Agent Event 合同的 JSON Schema（生成物，勿手改）
 ```
 
 修改 OpenAPI 后必须同步内嵌副本：
@@ -90,6 +92,16 @@ openapi.yaml             OpenAPI 源文件
 ```bash
 cp openapi.yaml internal/api/openapi.yaml
 ```
+
+修改 `pkg/model` 中的 Agent Event 类型或 payload 合同后，必须重新生成 JSON Schema：
+
+```bash
+go generate ./internal/schemagen
+```
+
+`internal/api/store.go` 的 `Store` 接口是 HTTP API 实际消费的持久化边界（35 个方法），
+`*store.Store` 以编译期断言满足它。`shendu-cloud` 的 PostgreSQL 实现只需实现这一接口；
+SQLite 文件级操作（备份、恢复、清理）不在接口内，继续留在 `*store.Store`。
 
 ## 5. 数据模型
 

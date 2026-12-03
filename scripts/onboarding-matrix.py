@@ -48,7 +48,7 @@ def clean_env(root, extra=None):
 
 
 def run(binary, args, env, timeout=30, check=True):
-    proc = subprocess.run([binary, *args], env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+    proc = subprocess.run([binary, *args], env=env, text=True, encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
     if check and proc.returncode != 0:
         raise AssertionError(f"command failed: {args}\nstdout={proc.stdout}\nstderr={proc.stderr}")
     return proc
@@ -59,9 +59,23 @@ def run_json(binary, args, env):
     return json.loads(proc.stdout)
 
 
+def git_bash():
+    for root in (os.environ.get("ProgramW6432"), os.environ.get("ProgramFiles"), os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs")):
+        candidate = Path(root) / "Git" / "bin" / "bash.exe"
+        if root and candidate.is_file():
+            return candidate
+    raise SystemExit("Windows matrix needs Git for Windows (bash.exe) to run sh fixtures")
+
+
 def write_exec(path, body):
-    path.write_text("#!/bin/sh\n" + body, encoding="utf-8")
-    path.chmod(0o755)
+    # Windows cannot execute extensionless sh scripts; keep the script and add a
+    # .cmd shim so exec.LookPath (PATHEXT) finds it and bash runs the real body.
+    script = path.with_name(path.name + ".sh") if os.name == "nt" else path
+    script.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+    script.chmod(0o755)
+    if os.name == "nt":
+        shim = path.with_name(path.name + ".cmd")
+        shim.write_text(f'@echo off\n"{git_bash()}" "{script}" %*\nexit /b %ERRORLEVEL%\n', encoding="utf-8")
 
 
 def class_server(handler_cls):
@@ -203,7 +217,7 @@ def main():
         second = run_json(binary, ["init", "--auto", "--json", "--agent", "hermes-matrix", "--kind", "hermes", "--url", service_url, "--cwd", str(project)], hermes_env)
         assert second["status"] == "verification_required", second
         payload = json.dumps({"hook_event_name": "on_session_start", "session_id": "matrix-session", "cwd": str(project)})
-        hook = subprocess.run([binary, "hook", "hermes", "--agent", "hermes-matrix", "--event", "on_session_start", "--url", service_url], env=hermes_env, input=payload, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        hook = subprocess.run([binary, "hook", "hermes", "--agent", "hermes-matrix", "--event", "on_session_start", "--url", service_url], env=hermes_env, input=payload, text=True, encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         assert hook.returncode == 0, hook.stderr
         third = run_json(binary, ["init", "--auto", "--json", "--agent", "hermes-matrix", "--kind", "hermes", "--url", service_url, "--cwd", str(project)], hermes_env)
         assert third["status"] == "ready", third

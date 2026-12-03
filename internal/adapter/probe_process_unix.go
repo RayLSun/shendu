@@ -3,6 +3,7 @@
 package adapter
 
 import (
+	"os"
 	"os/exec"
 	"syscall"
 )
@@ -17,4 +18,16 @@ func killProbeCommand(command *exec.Cmd) {
 	}
 	_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
 	_ = command.Process.Kill()
+}
+
+func executableFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir() && info.Mode().Perm()&0o111 != 0
+}
+
+func resolveExecutableFile(path string) (string, bool) {
+	if executableFile(path) {
+		return path, true
+	}
+	return "", false
 }

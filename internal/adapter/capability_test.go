@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"github.com/RayLSun/shendu/internal/testutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -245,11 +246,7 @@ func TestIsMCPManagementHelpRequiresManagementCommands(t *testing.T) {
 
 func writeProbeExecutable(t *testing.T, dir, name, body string) string {
 	t.Helper()
-	path := filepath.Join(dir, name)
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
-		t.Fatalf("write probe executable: %v", err)
-	}
-	return path
+	return testutil.WriteShellExecutable(t, dir, name, "#!/bin/sh\n"+body)
 }
 
 func TestProbeCapabilitySignalsRequiresSuccessfulManagementHelp(t *testing.T) {

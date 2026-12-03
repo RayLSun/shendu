@@ -720,7 +720,9 @@ func TestEventStreamEmitsHeartbeat(t *testing.T) {
 	t.Cleanup(func() { eventHeartbeatInterval = oldHeartbeat })
 
 	ts := newTestServer(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	// Generous budget: under a parallel full-suite run on Windows the first
+	// heartbeat can be delayed well past 25ms; success still returns on the first beat.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.server.URL+"/api/v1/events/stream?after=999999", nil)
 	if err != nil {

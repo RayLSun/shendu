@@ -41,7 +41,7 @@ const ProtocolVersion = "1"
 var eventHeartbeatInterval = 15 * time.Second
 
 type Server struct {
-	store             *store.Store
+	store             Store
 	web               fs.FS
 	baseURL           string
 	shutdownToken     string
@@ -49,11 +49,11 @@ type Server struct {
 	shutdownOnce      sync.Once
 }
 
-func New(st *store.Store, web fs.FS, baseURL string) *Server {
+func New(st Store, web fs.FS, baseURL string) *Server {
 	return NewWithServiceToken(st, web, baseURL, "")
 }
 
-func NewWithServiceToken(st *store.Store, web fs.FS, baseURL, shutdownToken string) *Server {
+func NewWithServiceToken(st Store, web fs.FS, baseURL, shutdownToken string) *Server {
 	if baseURL == "" {
 		baseURL = "http://127.0.0.1:8787"
 	}

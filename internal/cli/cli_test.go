@@ -450,7 +450,7 @@ func TestResolveAgentIdentityIgnoresEmptyBrandEnvironment(t *testing.T) {
 }
 
 func TestResolveAgentIdentityReportsMultipleNonEmptyBrands(t *testing.T) {
-	t.Setenv("SHENDU_AGENT", "")
+	clearBrandEnvironment(t)
 	t.Setenv("CODEX_HOME", "/tmp/codex-home")
 	t.Setenv("HERMES_HOME", "/tmp/hermes-home")
 	identity := resolveAgentIdentity("")
@@ -459,6 +459,38 @@ func TestResolveAgentIdentityReportsMultipleNonEmptyBrands(t *testing.T) {
 	}
 	if len(identity.Ambiguities) == 0 {
 		t.Fatal("multi-brand identity did not explain ambiguity")
+	}
+}
+
+func clearBrandEnvironment(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{
+		"SHENDU_AGENT", "HERMES_CONFIG", "HERMES_HOME", "HERMES_SESSION_ID", "HERMES_PROFILE",
+		"CODEX_HOME", "CODEX_SESSION_ID", "CODEX_THREAD_ID",
+		"DEEPSEEK_HOME", "DEEPSEEK_SESSION_ID", "WORKBUDDY_HOME", "WORKBUDDY_SESSION_ID",
+		"DSH_INSTALL_DIR", "DSH_NODE_EXECUTABLE", "DSH_HOME", "DSH_PROFILE",
+	} {
+		t.Setenv(key, "")
+	}
+}
+
+func TestResolveAgentIdentitySessionEvidenceOutranksOtherInstallMarker(t *testing.T) {
+	clearBrandEnvironment(t)
+	t.Setenv("HERMES_HOME", "/tmp/hermes-home")
+	t.Setenv("CODEX_SESSION_ID", "session-1")
+	identity := resolveAgentIdentity("")
+	if identity.Name != "codex" || identity.Status != "inferred" {
+		t.Fatalf("session evidence identity = %+v, want codex/inferred", identity)
+	}
+}
+
+func TestResolveAgentIdentitySessionConflictStaysAmbiguous(t *testing.T) {
+	clearBrandEnvironment(t)
+	t.Setenv("HERMES_SESSION_ID", "hermes-session")
+	t.Setenv("CODEX_THREAD_ID", "codex-session")
+	identity := resolveAgentIdentity("")
+	if identity.Name != "generic" || identity.Status != "ambiguous" {
+		t.Fatalf("session conflict identity = %+v, want generic/ambiguous", identity)
 	}
 }
 

@@ -1159,39 +1159,49 @@ func resolveAgentIdentity(explicit string) agentIdentity {
 	}
 
 	type brandSignal struct {
-		name string
-		keys []string
+		name    string
+		session []string
+		install []string
 	}
 	brands := []brandSignal{
-		{name: "hermes", keys: []string{"HERMES_CONFIG", "HERMES_HOME", "HERMES_SESSION_ID", "HERMES_PROFILE"}},
-		{name: "codex", keys: []string{"CODEX_HOME", "CODEX_SESSION_ID", "CODEX_THREAD_ID"}},
-		{name: "deepseek-harness", keys: []string{"DSH_INSTALL_DIR", "DSH_NODE_EXECUTABLE", "DSH_HOME", "DSH_PROFILE"}},
-		{name: "deepseek", keys: []string{"DEEPSEEK_HOME", "DEEPSEEK_SESSION_ID"}},
-		{name: "workbuddy", keys: []string{"WORKBUDDY_HOME", "WORKBUDDY_SESSION_ID"}},
+		{name: "hermes", session: []string{"HERMES_SESSION_ID"}, install: []string{"HERMES_CONFIG", "HERMES_HOME", "HERMES_PROFILE"}},
+		{name: "codex", session: []string{"CODEX_SESSION_ID", "CODEX_THREAD_ID"}, install: []string{"CODEX_HOME"}},
+		{name: "deepseek-harness", session: []string{"DSH_PROFILE"}, install: []string{"DSH_INSTALL_DIR", "DSH_NODE_EXECUTABLE", "DSH_HOME"}},
+		{name: "deepseek", session: []string{"DEEPSEEK_SESSION_ID"}, install: []string{"DEEPSEEK_HOME"}},
+		{name: "workbuddy", session: []string{"WORKBUDDY_SESSION_ID"}, install: []string{"WORKBUDDY_HOME"}},
 	}
-	detected := []string{}
-	for _, brand := range brands {
-		for _, key := range brand.keys {
-			if strings.TrimSpace(os.Getenv(key)) != "" {
-				detected = append(detected, brand.name)
-				break
+	// A session-scoped variable is set only by the host that spawned this
+	// process. An install marker is present in every shell of a machine where
+	// that host merely exists, so it must not veto live session evidence.
+	for _, keysOf := range []func(brandSignal) []string{
+		func(brand brandSignal) []string { return brand.session },
+		func(brand brandSignal) []string { return brand.install },
+	} {
+		detected := []string{}
+		for _, brand := range brands {
+			for _, key := range keysOf(brand) {
+				if strings.TrimSpace(os.Getenv(key)) != "" {
+					detected = append(detected, brand.name)
+					break
+				}
+			}
+		}
+		switch len(detected) {
+		case 0:
+			continue
+		case 1:
+			return agentIdentity{Name: detected[0], Status: "inferred"}
+		default:
+			return agentIdentity{
+				Name:   "generic",
+				Status: "ambiguous",
+				Ambiguities: []string{
+					"检测到多个非空 Agent 品牌线索: " + strings.Join(detected, ", ") + "；神都不会按固定优先级静默选择。",
+				},
 			}
 		}
 	}
-	switch len(detected) {
-	case 0:
-		return agentIdentity{Name: "generic", Status: "unknown"}
-	case 1:
-		return agentIdentity{Name: detected[0], Status: "inferred"}
-	default:
-		return agentIdentity{
-			Name:   "generic",
-			Status: "ambiguous",
-			Ambiguities: []string{
-				"检测到多个非空 Agent 品牌线索: " + strings.Join(detected, ", ") + "；神都不会按固定优先级静默选择。",
-			},
-		}
-	}
+	return agentIdentity{Name: "generic", Status: "unknown"}
 }
 
 func resolveAgentName(explicit string) string {

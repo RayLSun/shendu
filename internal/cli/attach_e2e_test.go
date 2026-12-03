@@ -1,15 +1,18 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/RayLSun/shendu/internal/testutil"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -107,11 +110,7 @@ func newAttachTestServer(t *testing.T, wrap func(http.Handler) http.Handler) (*s
 
 func writeAttachTestExecutable(t *testing.T, directory, name, script string) string {
 	t.Helper()
-	path := filepath.Join(directory, name)
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		t.Fatalf("write fake executable %s: %v", name, err)
-	}
-	return path
+	return testutil.WriteShellExecutable(t, directory, name, script)
 }
 
 func fakeHermesExecutable(t *testing.T, directory string) string {
@@ -180,12 +179,18 @@ func captureCLIStdout(t *testing.T, run func() error) (string, error) {
 	original := os.Stdout
 	os.Stdout = writer
 	defer func() { os.Stdout = original }()
+	// Drain concurrently: a report larger than the pipe buffer (4 KiB on
+	// Windows) would otherwise block the writer forever.
+	var buffered bytes.Buffer
+	readDone := make(chan error, 1)
+	go func() { _, err := io.Copy(&buffered, reader); readDone <- err }()
 	runErr := run()
 	if err := writer.Close(); err != nil {
 		t.Fatalf("close stdout writer: %v", err)
 	}
-	data, readErr := io.ReadAll(reader)
+	readErr := <-readDone
 	_ = reader.Close()
+	data := buffered.Bytes()
 	if readErr != nil {
 		t.Fatalf("read captured stdout: %v", readErr)
 	}
@@ -593,13 +598,23 @@ func TestInitDryRunSkipsCodexAppServerTrustProbe(t *testing.T) {
 	}
 }
 
+// shellExitZeroCommand is a process that exits 0 on the test host.
+func shellExitZeroCommand() []string {
+	if runtime.GOOS == "windows" {
+		// The e2e PATH is replaced, so resolve cmd.exe through COMSPEC.
+		return []string{os.Getenv("COMSPEC"), "/c", "exit 0"}
+	}
+	return []string{"/bin/sh", "-c", "exit 0"}
+}
+
 func TestWrapperEmitsProcessLevelEventsAndIsNotARealHostTurn(t *testing.T) {
 	environment := setupAttachTestEnvironment(t)
 	st, baseURL := newAttachTestServer(t, nil)
+	exitZero := shellExitZeroCommand()
 	err := runAgentProcess([]string{
 		"--agent", "wrapper-matrix", "--kind", "generic", "--name", "Wrapper 矩阵",
 		"--url", baseURL, "--no-start", "--cwd", environment.projectDir,
-		"--", "/bin/sh", "-c", "exit 0",
+		"--", exitZero[0], exitZero[1], exitZero[2],
 	})
 	if err != nil {
 		t.Fatalf("runAgentProcess: %v", err)

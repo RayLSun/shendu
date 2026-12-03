@@ -312,6 +312,10 @@ artifact.registered
 handoff.created
 ```
 
+机器可读的合同见 `schema/agent-event.schema.json`（JSON Schema 2020-12）。信封由 `pkg/model` 的 Go 类型生成，
+`allOf` 按 `event_type` 声明服务端读取的 payload key；`required` 与服务端实际拒绝的缺失字段一致。
+非 Go 客户端应直接以该文件为准，不要从 OpenAPI 或 Go 代码反推。改动合同后运行 `go generate ./internal/schemagen` 重新生成。
+
 关键语义：
 
 - `session.started` 只建立 AgentSession，不创建大楼、不创建房间；

@@ -580,8 +580,8 @@ func capabilityExecutableCandidates(agentName, kind, explicit string) ([]executa
 		explicit = strings.TrimSpace(os.Getenv("SHENDU_CODEX_EXECUTABLE"))
 	}
 	if explicit != "" {
-		if executableFile(explicit) {
-			return []executableCandidate{{Path: explicit, Source: "explicit"}}, nil
+		if resolved, ok := resolveExecutableFile(explicit); ok {
+			return []executableCandidate{{Path: resolved, Source: "explicit"}}, nil
 		}
 		return nil, []string{fmt.Sprintf("显式 executable 不存在或不可执行: %s", explicit)}
 	}
@@ -653,8 +653,8 @@ func dshExecutableCandidates(agentName string) []executableCandidate {
 	candidates := executableCandidatesFromNames("dsh")
 	installDir := strings.TrimSpace(os.Getenv("DSH_INSTALL_DIR"))
 	if installDir != "" {
-		if executableFile(installDir) {
-			candidates = append([]executableCandidate{{Path: installDir, Source: "DSH_INSTALL_DIR"}}, candidates...)
+		if resolved, ok := resolveExecutableFile(installDir); ok {
+			candidates = append([]executableCandidate{{Path: resolved, Source: "DSH_INSTALL_DIR"}}, candidates...)
 		} else if info, err := os.Stat(installDir); err == nil && info.IsDir() {
 			shapes := []string{
 				filepath.Join(installDir, "dsh"),
@@ -662,8 +662,8 @@ func dshExecutableCandidates(agentName string) []executableCandidate {
 				filepath.Join(installDir, "Contents", "Resources", "runtime", "cli", "bin", "dsh"),
 			}
 			for _, shape := range shapes {
-				if executableFile(shape) {
-					candidates = append([]executableCandidate{{Path: shape, Source: "DSH_INSTALL_DIR"}}, candidates...)
+				if resolved, ok := resolveExecutableFile(shape); ok {
+					candidates = append([]executableCandidate{{Path: resolved, Source: "DSH_INSTALL_DIR"}}, candidates...)
 					break
 				}
 			}
@@ -702,11 +702,6 @@ func uniqueCandidates(candidates []executableCandidate) []executableCandidate {
 		result = append(result, candidate)
 	}
 	return result
-}
-
-func executableFile(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && !info.IsDir() && info.Mode().Perm()&0o111 != 0
 }
 
 func runtimeCandidateConfirmed(kind string, candidates []executableCandidate, selected executableCandidate) bool {
