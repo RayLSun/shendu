@@ -551,6 +551,22 @@ SQLite 备份同样不包含 `attachments/` 和 `transcripts/`；必须另行备
 
 ## 13. 服务与发布边界
 
+### 服务不在时事件去哪了
+
+`init --auto`、`shendu mcp` 和所有 hook 在发送前都会检查本地服务，未运行时自动拉起（`--no-start` 可关闭）。
+如果服务仍不可达（端口被其他程序占用、启动失败、发送超时或 5xx），事件不会丢弃：它被写入
+`<配置目录>/outbox/`，hook 正常退出，不干扰 Agent 会话。下一次任何 shendu 命令确认服务健康后，
+会按事件发生时间顺序补发；服务端按 `Idempotency-Key` 去重，重复补发不会产生重复建筑或事件。
+4xx 拒绝（例如凭证失效、事件冲突）不会被暂存，因为它重试也不会成功，会直接报错。
+outbox 上限 1000 条，超过时丢弃最旧的事件。
+
+### 登录自启
+
+服务不会随系统登录自动启动。不通过 MCP 接入的 Agent（例如 DSH 包装进程）建议手动配置一次：
+Windows 在 `shell:startup` 目录放一个指向 `shendu.exe service start` 的快捷方式；
+macOS 添加一个 `RunAtLoad` 的 LaunchAgent；Linux 添加 `systemctl --user enable` 的用户单元。
+三者都执行同一条命令：`shendu service start`。
+
 自动启动和 service 命令只管理带 ownership 文件的实例。`/healthz` 必须返回 `service=shendu`、`local_only=true` 和兼容的 `protocol_version`；错误服务 200、legacy health、旧协议和未知端口占用会给出不同诊断，且不会 kill 任意 PID。
 
 ```bash

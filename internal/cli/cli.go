@@ -1237,6 +1237,7 @@ func healthOK(baseURL string) bool {
 func ensureServer(baseURL string) error {
 	health := checkServerHealth(baseURL)
 	if health.Compatible {
+		_ = flushOutbox()
 		return nil
 	}
 	if health.Reachable {
@@ -1305,6 +1306,7 @@ func ensureServer(baseURL string) error {
 		}
 		current := checkServerHealth(baseURL)
 		if current.Compatible {
+			_ = flushOutbox()
 			return nil
 		}
 		if current.Reachable {

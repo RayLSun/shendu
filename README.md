@@ -102,6 +102,8 @@ SHENDU_URL=http://127.0.0.1:8799 ./bin/shendu init --auto
 ./bin/shendu service restart
 ```
 
+服务不可达时，hook 事件会写入 `<配置目录>/outbox/` 并在服务恢复后按序补发，不会丢失；详见[Agent 接入](docs/agent-onboarding.md)。
+
 自动启动只在真实 bind 成功后报告 started，并把 PID、版本、executable、base URL 和 ownership token 记录到 `0600` 的 `service.json`。stop/restart 只管理该 ownership 文件确认的神都实例；错误服务、旧协议、无 ownership 的进程不会被 kill。`/healthz` 必须同时匹配 `service=shendu`、`local_only=true` 和 `protocol_version` 才会复用。
 
 ## Agent 无关接入

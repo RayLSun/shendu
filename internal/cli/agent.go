@@ -754,18 +754,29 @@ func runHermesHook(args []string) error {
 	if *baseURL == "" {
 		*baseURL = defaultBaseURLEnv()
 	}
-	if err := ensureServer(*baseURL); err != nil {
-		return err
+	serverErr := ensureServer(*baseURL)
+	var cfg agentConfig
+	if serverErr == nil {
+		cfg, _, serverErr = ensureAgentConfig(*baseURL, *agentNameFlag, "hermes")
 	}
-	cfg, _, err := ensureAgentConfig(*baseURL, *agentNameFlag, "hermes")
+	return finishHookEvent(*baseURL, *agentNameFlag, cfg.Token, event, serverErr, *asJSON)
+}
+
+// finishHookEvent delivers or spools a translated hook event. A hook must
+// never fail the host lifecycle because the server is down; the event is
+// kept on disk and the hook exits cleanly.
+func finishHookEvent(baseURL, agentName, token string, event model.AgentEvent, serverErr error, asJSON bool) error {
+	result, spooled, err := deliverAgentEvent(baseURL, agentName, token, event, serverErr)
 	if err != nil {
 		return err
 	}
-	result, err := sdclient.New(cfg.BaseURL, cfg.Token).SendAgentEvent(context.Background(), event)
-	if err != nil {
-		return err
+	if spooled {
+		if asJSON {
+			return printJSON(map[string]any{"spooled": true, "event_id": event.EventID, "event_type": event.EventType})
+		}
+		return nil
 	}
-	if *asJSON {
+	if asJSON {
 		return printJSON(result)
 	}
 	return nil
@@ -820,21 +831,12 @@ func runCodexHook(args []string) error {
 	if *baseURL == "" {
 		*baseURL = defaultBaseURLEnv()
 	}
-	if err := ensureServer(*baseURL); err != nil {
-		return err
+	serverErr := ensureServer(*baseURL)
+	var cfg agentConfig
+	if serverErr == nil {
+		cfg, _, serverErr = ensureAgentConfig(*baseURL, *agentNameFlag, "codex")
 	}
-	cfg, _, err := ensureAgentConfig(*baseURL, *agentNameFlag, "codex")
-	if err != nil {
-		return err
-	}
-	result, err := sdclient.New(cfg.BaseURL, cfg.Token).SendAgentEvent(context.Background(), event)
-	if err != nil {
-		return err
-	}
-	if *asJSON {
-		return printJSON(result)
-	}
-	return nil
+	return finishHookEvent(*baseURL, *agentNameFlag, cfg.Token, event, serverErr, *asJSON)
 }
 
 func runProject(args []string) error {
@@ -1097,7 +1099,7 @@ func sendStandardEvent(cfg agentConfig, agentName, adapterName string, anchor ad
 		},
 		Payload: payload,
 	}
-	_, err = sdclient.New(cfg.BaseURL, cfg.Token).SendAgentEvent(context.Background(), event)
+	_, _, err = deliverAgentEvent(cfg.BaseURL, agentName, cfg.Token, event, nil)
 	return err
 }
 
