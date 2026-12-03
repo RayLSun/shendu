@@ -66,6 +66,9 @@ func setupAttachTestEnvironment(t *testing.T) attachTestEnvironment {
 	} {
 		t.Setenv(key, "")
 	}
+	// Standing instructions land in HERMES_HOME/SOUL.md; keep them out of the
+	// developer's real Hermes directory.
+	t.Setenv("HERMES_HOME", filepath.Join(root, "hermes-home"))
 	t.Setenv("CODEX_HOME", filepath.Join(root, "codex-home"))
 	t.Setenv("PATH", environment.binDir+string(os.PathListSeparator)+"/usr/bin"+string(os.PathListSeparator)+"/bin")
 	return environment

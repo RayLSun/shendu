@@ -42,6 +42,10 @@ def clean_env(root, extra=None):
     })
     for directory in ("home", "xdg", "config", "tmp", "bin"):
         (root / directory).mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        # os.UserHomeDir reads USERPROFILE on Windows; keep instruction files
+        # and configs away from the developer's real profile.
+        env["USERPROFILE"] = str(root / "home")
     if extra:
         env.update(extra)
     return env
@@ -239,6 +243,10 @@ def main():
         assert third["verification"]["runtime_observed"] is True
         record("Hermes repeat-init verification then fresh real hook event unlocks ready")
 
+        soul = Path(hermes_env["HOME"]) / ".hermes" / "SOUL.md"
+        assert soul.is_file() and "shendu:task-tracking" in soul.read_text(encoding="utf-8"), "standing instructions not installed for Hermes"
+        record("Hermes init installs standing instructions into SOUL.md")
+
         dsh_patch = bridge_home / "profiles" / "desktop" / "cordis.patch.yml"
         dsh_patch.parent.mkdir(parents=True, exist_ok=True)
         dsh_patch.write_text("- id: llm-pi-ai\n  name: \"@deepseek-ai/dsh-llm-pi-ai\"\n  config:\n    providers: {}\n", encoding="utf-8")
@@ -253,6 +261,9 @@ def main():
         again = run_json(binary, ["init", "--auto", "--json", "--agent", "deepseek-harness", "--kind", "deepseek", "--cwd", str(project)], bridge_env)
         assert again["install"]["changed"] is False, again
         assert list(dsh_patch.parent.glob("cordis.patch.yml.shendu-backup-*")), "patch backup missing"
+        agents_md = bridge_home / "AGENTS.md"
+        assert agents_md.is_file() and "shendu:task-tracking" in agents_md.read_text(encoding="utf-8"), "standing instructions not installed for DSH"
+        record("DSH init installs standing instructions into ~/.dsh/AGENTS.md")
         record("DSH hooks bridge: real init mounts patch entry, preserves user config, idempotent")
 
         status = run_json(binary, ["service", "status", "--json", "--url", service_url], hermes_env)

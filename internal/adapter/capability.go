@@ -185,20 +185,31 @@ func attachNextSteps(detection *Detection, agentName string) {
 		})
 	}
 	detection.InstructionTarget = "宿主的系统提示或记忆设置"
+	if path := StandingInstructionsPath(detection.Kind); path != "" && detection.Level == LevelA {
+		detection.InstructionTarget = path
+	}
 	switch detection.Kind {
 	case "codex":
-		detection.InstructionTarget = "仓库 AGENTS.md 或 ~/.codex/AGENTS.md"
+		if detection.InstructionTarget == "宿主的系统提示或记忆设置" {
+			detection.InstructionTarget = "仓库 AGENTS.md 或 ~/.codex/AGENTS.md"
+		}
 	case "hermes":
-		detection.InstructionTarget = "Hermes 的 SOUL.md"
+		if detection.InstructionTarget == "宿主的系统提示或记忆设置" {
+			detection.InstructionTarget = "Hermes 的 SOUL.md"
+		}
 	case "deepseek":
 		// DSH's agent-instructions plugin loads the same AGENTS.md chain as
 		// Codex: global ~/.dsh/AGENTS.md plus every project directory from
 		// the .git root down to the working directory.
 		detection.InstructionTarget = "项目根目录的 AGENTS.md（与 Codex 共用）或 ~/.dsh/AGENTS.md"
 	}
+	action := "把常驻指令片段加入 " + detection.InstructionTarget + "，让后续会话持续调用任务工具"
+	if detection.Level == LevelA {
+		action = "init 已把常驻指令受管块写入 " + detection.InstructionTarget + "（--dry-run 仅预览）；确认宿主会读取该文件"
+	}
 	steps = append(steps, NextStep{
-		Action:     "把常驻指令片段加入 " + detection.InstructionTarget + "，让后续会话持续调用任务工具",
-		UserAction: true,
+		Action:     action,
+		UserAction: detection.Level != LevelA,
 		Verify:     "新会话中 Agent 在任务开始时调用 task_context、结束前调用 task_handoff",
 	})
 	if detection.IdentityStatus == "unknown" || detection.IdentityStatus == "ambiguous" {

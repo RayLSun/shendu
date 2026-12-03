@@ -168,6 +168,26 @@ func performAttachCommand(commandName string, args []string) (attachReport, bool
 	return report, *asJSON, nil
 }
 
+// withStandingInstructions installs the host's standing-instruction block
+// after a hooks adapter, so later sessions keep writing semantic events.
+func withStandingInstructions(result adapter.InstallResult, detection adapter.Detection, dryRun bool) (*adapter.InstallResult, error) {
+	path := adapter.StandingInstructionsPath(detection.Kind)
+	if path == "" {
+		return &result, nil
+	}
+	instructions, err := adapter.InstallStandingInstructions(path, dryRun)
+	if err != nil {
+		return nil, err
+	}
+	result.Changed = result.Changed || instructions.Changed
+	result.InstructionsPath = path
+	if result.BackupPath == "" {
+		result.BackupPath = instructions.BackupPath
+	}
+	result.Description = result.Description + "; standing instructions -> " + path
+	return &result, nil
+}
+
 func installedAdapterFor(ctx context.Context, detection adapter.Detection, dryRun bool, agentName, executable string) (*adapter.InstallResult, error) {
 	if detection.Adapter == "codex-mcp" && evidenceAvailable(detection, "mcp_cli") && strings.TrimSpace(detection.RuntimeExecutable) != "" {
 		if len(detection.Ambiguities) > 0 && !dryRun {
@@ -195,20 +215,20 @@ func installedAdapterFor(ctx context.Context, detection adapter.Detection, dryRu
 		if err != nil {
 			return nil, err
 		}
-		return &result, nil
+		return withStandingInstructions(result, detection, dryRun)
 	case "codex-hooks":
 		result, err := adapter.InstallCodexHooks(adapter.CodexHooksPath(), agentName, executable, dryRun)
 		if err != nil {
 			return nil, err
 		}
-		return &result, nil
+		return withStandingInstructions(result, detection, dryRun)
 	case "dsh-hooks":
 		hooksPath := filepath.Join(configDir(), "dsh", "hooks.json")
 		result, err := adapter.InstallDSHHooks(hooksPath, adapter.DSHPatchPath(), agentName, executable, dryRun)
 		if err != nil {
 			return nil, err
 		}
-		return &result, nil
+		return withStandingInstructions(result, detection, dryRun)
 	default:
 		return nil, fmt.Errorf("unsupported auto-install adapter %q", detection.Adapter)
 	}

@@ -19,6 +19,9 @@ type InstallResult struct {
 	BackupPath  string   `json:"backup_path,omitempty"`
 	Commands    []string `json:"commands,omitempty"`
 	Description string   `json:"description"`
+	// InstructionsPath is the host instruction file that received the
+	// standing-instruction block, when the adapter installs one.
+	InstructionsPath string `json:"instructions_path,omitempty"`
 }
 
 const hermesManagedMarker = "--managed-by shendu"
