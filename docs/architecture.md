@@ -151,11 +151,11 @@ shendu init --auto
 
 | 级别 | 接入方式 | 当前实现与边界 |
 |---|---|---|
-| A | 原生生命周期 hooks | Hermes Adapter；Codex hooks Adapter（当前实测 `0.171.0-alpha.13`）。Hermes 覆盖 `session.started`、`turn.started`、`turn.completed`；Codex 覆盖全部 4 个生命周期事件 |
+| A | 原生生命周期 hooks | Codex hooks Adapter（当前实测 `0.171.0-alpha.13`，覆盖 4 个事件）；Hermes hooks Adapter（3 个事件，不装结束 hook）；DSH hooks Adapter（通过 `@deepseek-ai/dsh-hooks-codex` 桥接读取 Codex 方言配置，3 个事件）。三者都会同时写入常驻指令 |
 | B | 进程包装器 | `shendu run`；覆盖被包装进程的启动、工作轮次和结束 |
 | C | MCP/CLI/REST 主动上报 | 其他具备真实主动调用能力的宿主，以及旧 Codex 运行时；是否记录取决于 Agent 实际调用工具 |
 
-能力判断必须基于证据，品牌名称只用于选择 Adapter。身份、当前 runtime、候选发现、能力探测和运行时验收是五层不同状态。Hermes 的 A 级要求版本和 hooks 管理 help 契约；Codex 的 A 级要求当前 runtime 无歧义、版本门槛和 `features list` hooks 能力声明确认，安装后还必须 trusted 并用全新会话产生匹配的新鲜事件。`codex-cli 0.139.0` 曾报告 hooks stable，但普通会话未实际执行用户生命周期 hooks，因此仍降级为 C。DSH 的 `DSH_NODE_EXECUTABLE` 只作 runtime 线索，当前 bundle launcher 只证实 profile/plugin CLI，MCP 契约未证实；未知 MCP 宿主只输出配置指引，不自动修改未知格式的配置。
+能力判断必须基于证据，品牌名称只用于选择 Adapter。身份、当前 runtime、候选发现、能力探测和运行时验收是五层不同状态。Hermes 的 A 级要求版本和 hooks 管理 help 契约；Codex 的 A 级要求当前 runtime 无歧义、版本门槛和 `features list` hooks 能力声明确认，安装后还必须 trusted 并用全新会话产生匹配的新鲜事件。`codex-cli 0.139.0` 曾报告 hooks stable，但普通会话未实际执行用户生命周期 hooks，因此仍降级为 C。DSH 的 A 级要求桥接包 `@deepseek-ai/dsh-hooks-codex` 已安装；桥接从 profile 的 patch 层挂载，该文件对 Electron 独占管理的 desktop profile 同样可写；未安装桥接时回退为 B 级并提示如何升级。未知 MCP 宿主只输出配置指引，不自动修改未知格式的配置。
 
 安全顺序固定为：解析项目锚点、检查服务、建立凭证、验证标准事件写入、最后安装 Adapter。服务、凭证或写路径失败时不能留下指向不可用服务的 Agent 配置。`--dry-run` 零配置写入、零凭证申请、零真实业务事件。
 
@@ -169,6 +169,42 @@ shendu init --auto
 - hooks 只记录生命周期和有限摘要，不自动 claim 任务、生成语义 checkpoint 或交接包。
 
 对 Codex 而言，配置存在（已安装）、官方清单 trusted（已信任）和全新会话产生事件（已运行时验证）是三个不同阶段。MCP 注册成功只表示宿主可以发现神都工具，不等于 Agent 会自动调用，也不等于神都已经捕获完整会话。
+
+### 接入策略：适配器与共享内核的边界
+
+原则：**适配器 = 识别 + 插头 + 用户手册；其余一切共享。** 新增宿主时只允许改动前三者。
+
+宿主决定、必须按宿主定制的三件事：
+
+| 定制点 | 内容 | 代码位置 |
+|---|---|---|
+| 识别证据 | 环境变量、可执行文件、版本与契约探测、桥接包是否存在 | `capability.go` 的探测与 `case` |
+| 插头形态 | 宿主接受的生命周期挂载方式 | 各安装器（见下表） |
+| 用户手册 | 安装后必须由用户完成的步骤与验证命令 | `attachNextSteps` 输出的 `next_steps` |
+
+| 宿主 | 插头形态 | 当前级别 |
+|---|---|---|
+| Codex | `~/.codex/hooks.json` 中的命令 | A |
+| Hermes | `HERMES_HOME/config.yaml` 中的命令 | A |
+| DSH | profile patch 层挂载桥接，桥接读取 Codex 方言 hooks 文件；MCP 由 Desktop 界面添加 | A（需桥接包） |
+| pi | TypeScript 扩展（pi 的扩展接口）+ `pi mcp` 注册 | 规划中 |
+| Claude Code | `settings.json` 中的命令（与 Codex 同方言） | 规划中 |
+| 其他 | `shendu run` 包装进程 / 手动 MCP | B / C |
+
+宿主无关、禁止按宿主复制的部分：
+
+- Agent Event 合同与任务语义（`schema/agent-event.schema.json`、`pkg/model`）；
+- 状态机与验证信号：`restart_required` → `verification_required` → `ready`，以 `runtime_observed` 和 `mcp_initialized_at` 为准；
+- 安全规则：只修改带受管标记的内容、首次修改前备份、幂等、`--dry-run` 零写入；
+- 基础设施：凭证签发、服务自启、outbox 暂存与补发。
+
+新增宿主的检查清单：
+
+1. 探测证据必须真实可执行，品牌名只用于选择适配器；
+2. 优先复用现有方言的安装器（DSH 直接复用 Codex 方言安装器），只有插头形状确实不同才新写；
+3. 宿主知识只写在适配器里，`shendu-init` skill 和文档不复制宿主分支；
+4. 宿主只提供代码接口时（如 pi 扩展），工件作为嵌入资源随二进制分发，不引入额外构建步骤或依赖；
+5. 运行时验收以真实事件为准，配置存在不等于接入完成。
 
 ## 7. 任务生命周期
 
