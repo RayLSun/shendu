@@ -113,6 +113,8 @@ type capabilitySignals struct {
 	GenericRuntime        bool
 	DSHRuntime            bool
 	DSHHooksBridge        bool
+	ClaudeHooks           bool
+	PiRuntime             bool
 	DSHHooksBridgePath    string
 	RuntimeConfirmed      bool
 	Ambiguities           []string
@@ -165,6 +167,15 @@ func attachNextSteps(detection *Detection, agentName string) {
 			{Action: "重启 DSH Desktop（patch 层只在进程启动时读取）", UserAction: true, Verify: observed},
 			{Action: "在 DSH Desktop 的 MCP 设置中添加 server：命令为 shendu 可执行文件绝对路径，参数 mcp --agent " + agentName, UserAction: true, Verify: handshake},
 			{Action: "确认 DSH 已启用 agent-instructions 插件（它读取 AGENTS.md）；若未启用，在 profile 的 patch 层启用后重启", UserAction: true, Verify: "在 DSH 新建会话，询问它是否读取了当前项目的 AGENTS.md"},
+		}
+	case "claude-hooks":
+		steps = []NextStep{
+			{Action: "新建 Claude Code 会话，并在它提示时审查神都 hooks 的变更", UserAction: true, Verify: observed},
+		}
+	case "pi-extension":
+		steps = []NextStep{
+			{Action: "重启 pi（扩展在会话启动时加载）", UserAction: true, Verify: observed},
+			{Action: "在 pi 中运行一次任务，确认 shendu 工具可调用", UserAction: true, Verify: handshake},
 		}
 	case "codex-mcp", "agent-mcp-manual":
 		steps = []NextStep{
@@ -462,6 +473,54 @@ func detectWithSignalsRaw(agentName, kind string, signals capabilitySignals) Det
 		}
 		return detection
 
+	case "claude":
+		if !signals.ClaudeHooks {
+			detection = detectProcessWrapper(detection, agentName, signals)
+			detection.Instructions = append([]string{"安装 Claude Code（存在 ~/.claude 或 CLAUDE_CONFIG_DIR）后重新运行 init，即可使用 hooks。"}, detection.Instructions...)
+			return detection
+		}
+		detection.ConfigPaths = []string{ClaudeSettingsPath()}
+		detection.Level = LevelA
+		detection.Adapter = "claude-hooks"
+		detection.AutoInstall = true
+		detection.Capabilities = []string{"hooks", "shell"}
+		detection.TransportModes = []string{"hooks", "manual"}
+		if signals.MCPCLI {
+			detection.Capabilities = []string{"hooks", "mcp", "shell"}
+			detection.TransportModes = append(detection.TransportModes, "mcp")
+		}
+		detection.AutoCoveredEvents = []string{"session.started", "turn.started", "turn.completed"}
+		detection.Evidence = append(detection.Evidence, Evidence{Capability: "hooks", Available: true, Source: "filesystem", Detail: ClaudeSettingsPath(), Attempted: true, Stage: "config_path_resolution", Reason: "hooks_config_resolved"})
+		detection.Evidence = append(detection.Evidence, Evidence{Capability: "mcp_cli", Available: signals.MCPCLI, Source: "command_probe", Detail: firstNonEmpty(signals.MCPCLIDetail, "mcp --help 未通过"), Attempted: signals.MCPCLIAttempted, Stage: firstNonEmpty(signals.MCPCLIStage, "mcp_help"), Reason: firstNonEmpty(signals.MCPCLIReason, "not_attempted")})
+		detection.UnsupportedParts = []string{"session.ended：Claude Code 的结束 hook 跨版本不稳定，神都不安装", "完整会话正文：只记录生命周期与结构化摘要"}
+		detection.Instructions = []string{"init 会把神都 handlers 合并进 Claude Code 的 settings.json，只管理带 --managed-by shendu 的条目；首次会话 Claude Code 会提示审查 hooks 变更。"}
+		return detection
+
+	case "pi":
+		// pi exposes lifecycle only through a TypeScript extension that pi
+		// auto-discovers; MCP is registered through `pi mcp add`.
+		if strings.TrimSpace(signals.BinaryPath) == "" {
+			detection = detectProcessWrapper(detection, agentName, signals)
+			detection.Instructions = append([]string{"安装 pi（npm i -g @earendil-works/pi-coding-agent）后重新运行 init。"}, detection.Instructions...)
+			return detection
+		}
+		detection.ConfigPaths = []string{PiExtensionDir()}
+		detection.Level = LevelA
+		detection.Adapter = "pi-extension"
+		detection.AutoInstall = true
+		detection.Capabilities = []string{"hooks", "shell"}
+		detection.TransportModes = []string{"hooks", "manual"}
+		if signals.MCPCLI {
+			detection.Capabilities = []string{"hooks", "mcp", "shell"}
+			detection.TransportModes = append(detection.TransportModes, "mcp")
+		}
+		detection.AutoCoveredEvents = []string{"session.started", "turn.started", "turn.completed", "session.ended"}
+		detection.Evidence = append(detection.Evidence, Evidence{Capability: "hooks", Available: true, Source: "environment", Detail: "pi extension API: session_start/input/turn_end/session_shutdown", Attempted: true, Stage: "runtime_probe", Reason: "runtime_signal_observed"})
+		detection.Evidence = append(detection.Evidence, Evidence{Capability: "mcp_cli", Available: signals.MCPCLI, Source: "command_probe", Detail: firstNonEmpty(signals.MCPCLIDetail, "mcp --help 未通过"), Attempted: signals.MCPCLIAttempted, Stage: firstNonEmpty(signals.MCPCLIStage, "mcp_help"), Reason: firstNonEmpty(signals.MCPCLIReason, "not_attempted")})
+		detection.UnsupportedParts = []string{"完整会话正文：只记录生命周期与结构化摘要"}
+		detection.Instructions = []string{"init 会写入 pi 扩展 " + PiExtensionDir() + "（pi 自动发现），并执行 pi mcp add 注册神都工具。"}
+		return detection
+
 	case "deepseek":
 		// DSH exposes lifecycle hooks through a bridge that reads a
 		// Codex-dialect hooks file; without the bridge package installed it
@@ -604,6 +663,9 @@ func probeCapabilitySignalsWithOptions(agentName, kind string, options Detection
 	if kind == "deepseek" || isDSHIdentity(agentName) {
 		signals.DSHHooksBridge = DSHHooksBridgeInstalled()
 	}
+	if kind == "claude" {
+		signals.ClaudeHooks = claudeHooksAvailable()
+	}
 
 	candidates, executableAmbiguity := capabilityExecutableCandidates(agentName, kind, options.ExplicitExecutable)
 	signals.Ambiguities = append(signals.Ambiguities, executableAmbiguity...)
@@ -644,11 +706,11 @@ func probeCapabilitySignalsWithOptions(agentName, kind string, options Detection
 
 	path := selected.Path
 	switch kind {
-	case "codex", "deepseek", "workbuddy", "generic":
+	case "codex", "deepseek", "workbuddy", "generic", "pi", "claude":
 		signals.MCPCLIAttempted = true
 		signals.MCPCLIStage = "mcp_help"
 		output, err := probeCommandContext(ctx, path, "mcp", "--help")
-		looksLikeMCP := isMCPManagementHelp(output)
+		looksLikeMCP := isMCPManagementHelp(output) || (kind == "pi" && piMCPManagementHelp(output))
 		switch {
 		case err == nil && looksLikeMCP:
 			signals.MCPCLI = true
@@ -1091,6 +1153,10 @@ func NormalizeKind(kind, agentName string) string {
 		return "deepseek"
 	case strings.Contains(name, "workbuddy"):
 		return "workbuddy"
+	case strings.Contains(name, "claude"):
+		return "claude"
+	case name == "pi", strings.Contains(name, "pi-agent"), strings.HasPrefix(name, "pi."), strings.HasSuffix(name, ".pi"):
+		return "pi"
 	default:
 		return "generic"
 	}

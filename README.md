@@ -21,6 +21,7 @@
 - Codex A 级生命周期 hooks Adapter（当前实测运行时为 `codex-cli 0.171.0-alpha.13`；精确兼容门槛以代码为准）；
 - 未通过已验证当前 runtime 门槛的旧 Codex/多候选 Codex 诚实降级为 C 级主动上报；不会拿另一 App bundle 静默冒充当前宿主；
 - DSH hooks Adapter：通过 `@deepseek-ai/dsh-hooks-codex` 桥接挂载 Codex 方言 hooks（桥接已安装时为 A 级，否则回退 B 级）；运行时验收仍待真实 DSH Desktop 会话确认；
+- Claude Code hooks Adapter（`settings.json`，Codex 方言）和 pi Adapter（TypeScript 扩展 + `pi mcp add`）；均为 A 级，运行时验收待真实会话确认；
 - Generic/DeepSeek/WorkBuddy 的 B 级 `shendu run` 包装路径；
 - 14 个 MCP 工具；
 - Task、Subtask、Execution、Event、Decision、Artifact、Attachment、Handoff 和 ProjectLink；

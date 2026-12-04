@@ -47,6 +47,13 @@ func StandingInstructionsPath(kind string) string {
 			return filepath.Join(value, "SOUL.md")
 		}
 		return filepath.Join(home, ".hermes", "SOUL.md")
+	case "claude":
+		if value := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); value != "" {
+			return filepath.Join(value, "CLAUDE.md")
+		}
+		return filepath.Join(home, ".claude", "CLAUDE.md")
+	case "pi":
+		return filepath.Join(PiAgentDir(), "AGENTS.md")
 	}
 	return ""
 }

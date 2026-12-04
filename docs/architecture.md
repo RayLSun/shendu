@@ -187,9 +187,11 @@ shendu init --auto
 | Codex | `~/.codex/hooks.json` 中的命令 | A |
 | Hermes | `HERMES_HOME/config.yaml` 中的命令 | A |
 | DSH | profile patch 层挂载桥接，桥接读取 Codex 方言 hooks 文件；MCP 由 Desktop 界面添加 | A（需桥接包） |
-| pi | TypeScript 扩展（pi 的扩展接口）+ `pi mcp` 注册 | 规划中 |
-| Claude Code | `settings.json` 中的命令（与 Codex 同方言） | 规划中 |
+| pi | `~/.pi/agent/extensions/shendu/index.ts`（pi 自动发现的 TypeScript 扩展，嵌入资源）+ `pi mcp add` | A |
+| Claude Code | `~/.claude/settings.json` 中的命令（与 Codex 同方言，复用其安装器）+ `claude mcp add` | A |
 | 其他 | `shendu run` 包装进程 / 手动 MCP | B / C |
+
+Claude Code 的 hooks 与 Codex 完全同方言，适配器只增加配置路径与三事件集合；pi 没有配置式 hooks，只能通过扩展接口接入，因此它是唯一需要随二进制分发非 Go 工件的宿主。两者的运行时验收仍待真实会话确认。
 
 宿主无关、禁止按宿主复制的部分：
 

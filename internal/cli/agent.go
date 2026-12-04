@@ -168,6 +168,34 @@ func performAttachCommand(commandName string, args []string) (attachReport, bool
 	return report, *asJSON, nil
 }
 
+// registerHostMCP runs the host's own `mcp add` when its CLI contract was
+// verified; dry-run only records the command.
+func registerHostMCP(result adapter.InstallResult, detection adapter.Detection, dryRun bool, args ...string) adapter.InstallResult {
+	if dryRun {
+		result.Description += "; " + filepath.Base(detection.RuntimeExecutable) + " " + strings.Join(args, " ")
+		return result
+	}
+	output, err := runHostCommand(detection.RuntimeExecutable, args...)
+	if err != nil {
+		result.Description += "; mcp add failed: " + err.Error()
+		return result
+	}
+	result.Description += "; " + filepath.Base(detection.RuntimeExecutable) + " " + strings.Join(args, " ") + ": " + strings.TrimSpace(strings.SplitN(output, "\n", 2)[0])
+	return result
+}
+
+// runHostCommand runs the detected host executable for a management command.
+func runHostCommand(binary string, args ...string) (string, error) {
+	if strings.TrimSpace(binary) == "" {
+		return "", errors.New("pi executable not detected")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, binary, args...)
+	output, err := command.CombinedOutput()
+	return string(output), err
+}
+
 // withStandingInstructions installs the host's standing-instruction block
 // after a hooks adapter, so later sessions keep writing semantic events.
 func withStandingInstructions(result adapter.InstallResult, detection adapter.Detection, dryRun bool) (*adapter.InstallResult, error) {
@@ -228,6 +256,22 @@ func installedAdapterFor(ctx context.Context, detection adapter.Detection, dryRu
 		if err != nil {
 			return nil, err
 		}
+		return withStandingInstructions(result, detection, dryRun)
+	case "claude-hooks":
+		result, err := adapter.InstallClaudeHooks(adapter.ClaudeSettingsPath(), agentName, executable, dryRun)
+		if err != nil {
+			return nil, err
+		}
+		if evidenceAvailable(detection, "mcp_cli") {
+			result = registerHostMCP(result, detection, dryRun, "mcp", "add", "shendu", "--", executable, "mcp", "--agent", agentName)
+		}
+		return withStandingInstructions(result, detection, dryRun)
+	case "pi-extension":
+		result, err := adapter.InstallPiExtension(adapter.PiExtensionDir(), executable, agentName, dryRun)
+		if err != nil {
+			return nil, err
+		}
+		result = registerHostMCP(result, detection, dryRun, adapter.PiMCPAddArgs(executable, agentName)...)
 		return withStandingInstructions(result, detection, dryRun)
 	default:
 		return nil, fmt.Errorf("unsupported auto-install adapter %q", detection.Adapter)
@@ -395,7 +439,7 @@ func runInit(args []string) error {
 // hooks stamp on events. DSH hooks run through `shendu hook codex`, so their
 // events carry the codex adapter name.
 func runtimeEventAdapter(installed string) string {
-	if installed == "dsh-hooks" {
+	if installed == "dsh-hooks" || installed == "claude-hooks" || installed == "pi-extension" {
 		return "codex-hooks"
 	}
 	return installed
@@ -418,7 +462,7 @@ func initStatus(report attachReport) string {
 		}
 		return "ready"
 	}
-	if detection.Adapter == "hermes-hooks" || detection.Adapter == "dsh-hooks" {
+	if detection.Adapter == "hermes-hooks" || detection.Adapter == "dsh-hooks" || detection.Adapter == "claude-hooks" || detection.Adapter == "pi-extension" {
 		if report.Install != nil && report.Install.Changed {
 			return "restart_required"
 		}
@@ -734,6 +778,8 @@ func runAgentProcess(args []string) error {
 	return nil
 }
 
+func runPiHook(args []string) error { return runCodexHook(args) }
+
 func runHook(args []string) error {
 	if len(args) == 0 {
 		return errors.New("usage: shendu hook <hermes|codex> --agent NAME --event EVENT")
@@ -743,6 +789,8 @@ func runHook(args []string) error {
 		return runHermesHook(args[1:])
 	case "codex":
 		return runCodexHook(args[1:])
+	case "pi":
+		return runPiHook(args[1:])
 	default:
 		return fmt.Errorf("unsupported hook adapter %q", args[0])
 	}
@@ -1217,6 +1265,7 @@ func resolveAgentIdentity(explicit string) agentIdentity {
 	brands := []brandSignal{
 		{name: "hermes", session: []string{"HERMES_SESSION_ID"}, install: []string{"HERMES_CONFIG", "HERMES_HOME", "HERMES_PROFILE"}},
 		{name: "codex", session: []string{"CODEX_SESSION_ID", "CODEX_THREAD_ID"}, install: []string{"CODEX_HOME"}},
+		{name: "claude", session: []string{"CLAUDE_CODE_SESSION_ID"}, install: []string{"CLAUDECODE", "CLAUDE_CONFIG_DIR"}},
 		{name: "deepseek-harness", session: []string{"DSH_PROFILE"}, install: []string{"DSH_INSTALL_DIR", "DSH_NODE_EXECUTABLE", "DSH_HOME"}},
 		{name: "deepseek", session: []string{"DEEPSEEK_SESSION_ID"}, install: []string{"DEEPSEEK_HOME"}},
 		{name: "workbuddy", session: []string{"WORKBUDDY_SESSION_ID"}, install: []string{"WORKBUDDY_HOME"}},

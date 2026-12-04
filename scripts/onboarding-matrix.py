@@ -264,6 +264,32 @@ def main():
         agents_md = bridge_home / "AGENTS.md"
         assert agents_md.is_file() and "shendu:task-tracking" in agents_md.read_text(encoding="utf-8"), "standing instructions not installed for DSH"
         record("DSH init installs standing instructions into ~/.dsh/AGENTS.md")
+
+        claude_home = root / "claude-home"
+        claude_home.mkdir()
+        (claude_home / "settings.json").write_text('{"permissions":{"allow":"Bash(ls)"}}', encoding="utf-8")
+        claude_env = clean_env(root / "claude-env", {"CLAUDE_CONFIG_DIR": str(claude_home), "SHENDU_URL": service_url})
+        write_exec(Path(claude_env["PATH"].split(os.pathsep)[0]) / "claude", 'if [ "$1" = "mcp" ] && [ "$2" = "--help" ]; then echo "Usage: mcp add remove list get"; exit 0; fi\nif [ "$1" = "mcp" ]; then exit 0; fi\nexit 2\n')
+        installed = run_json(binary, ["init", "--auto", "--json", "--agent", "claude", "--kind", "claude", "--cwd", str(project)], claude_env)
+        assert installed["status"] == "restart_required" and installed["detection"]["adapter"] == "claude-hooks", installed
+        settings = json.loads((claude_home / "settings.json").read_text(encoding="utf-8"))
+        assert settings["permissions"]["allow"] == "Bash(ls)" and "SessionStart" in settings["hooks"], settings
+        assert "mcp" in installed["detection"]["capabilities"] and "mcp add shendu" in installed["install"]["description"], installed["install"]["description"]
+        claude_md = claude_home / "CLAUDE.md"
+        assert claude_md.is_file() and "shendu:task-tracking" in claude_md.read_text(encoding="utf-8")
+        record("Claude Code init merges hooks into settings.json, keeps user keys, installs CLAUDE.md")
+
+        pi_home = root / "pi-home"
+        pi_home.mkdir()
+        pi_env = clean_env(root / "pi-env", {"PI_HOME": str(pi_home), "SHENDU_URL": service_url})
+        write_exec(Path(pi_env["PATH"].split(os.pathsep)[0]) / "pi", 'if [ "$1" = "mcp" ] && [ "$2" = "--help" ]; then echo "Usage: mcp add remove list get"; exit 0; fi\nif [ "$1" = "mcp" ]; then exit 0; fi\nexit 2\n')
+        installed = run_json(binary, ["init", "--auto", "--json", "--agent", "pi", "--kind", "pi", "--cwd", str(project)], pi_env)
+        assert installed["status"] == "restart_required" and installed["detection"]["adapter"] == "pi-extension", installed
+        extension = pi_home / "extensions" / "shendu" / "index.ts"
+        assert extension.is_file() and "{{" not in extension.read_text(encoding="utf-8"), "pi extension not rendered"
+        assert (pi_home / "AGENTS.md").is_file()
+        assert "mcp add shendu" in installed["install"]["description"], installed["install"]["description"]
+        record("pi init writes the extension, registers MCP and installs AGENTS.md")
         record("DSH hooks bridge: real init mounts patch entry, preserves user config, idempotent")
 
         status = run_json(binary, ["service", "status", "--json", "--url", service_url], hermes_env)
