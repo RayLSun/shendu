@@ -357,7 +357,7 @@ func (s *Store) Seed(ctx context.Context) error {
 		"完成神都本地版第一个可运行垂直切片",
 		"设计与视觉已收口，开始实现 Go + SQLite 本地核心。",
 		completed, "[]", "[]", "[]", next,
-		mustJSON([]string{"/Users/raysun/sun-wiki/神都", "internal/domain", "internal/store", "web/src"}),
+		mustJSON([]string{"docs/product.md", "docs/architecture.md", "docs/agent-onboarding.md", "internal/domain", "internal/store", "internal/api", "web/src"}),
 		mustJSON([]string{"不要提前实现云端账号与同步", "本地版只能监听 loopback"}),
 		"system", now,
 	); err != nil {
