@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -1391,6 +1392,12 @@ func buildInitVerification(report attachReport, doctor doctorReport) initVerific
 func mcpVerificationStages(report attachReport) map[string]string {
 	help := "not_attempted"
 	for _, evidence := range report.Detection.Evidence {
+		if evidence.Capability == "mcp_config" {
+			if evidence.Available {
+				help = "config_resolved"
+			}
+			continue
+		}
 		if evidence.Capability == "mcp_cli" || evidence.Capability == "native_mcp" {
 			if evidence.Available {
 				help = "observed"
@@ -1402,7 +1409,9 @@ func mcpVerificationStages(report attachReport) map[string]string {
 		}
 	}
 	configured := "not_attempted"
-	if !report.DryRun && report.Install != nil && report.Detection.Adapter == "codex-mcp" {
+	// Every adapter that reports the mcp capability registers the server
+	// during install, whether through the host CLI or its config file.
+	if !report.DryRun && report.Install != nil && (report.Detection.Adapter == "codex-mcp" || slices.Contains(report.Detection.Capabilities, "mcp")) {
 		configured = "configured"
 	}
 	return map[string]string{
