@@ -247,6 +247,10 @@ def main():
         assert soul.is_file() and "shendu:task-tracking" in soul.read_text(encoding="utf-8"), "standing instructions not installed for Hermes"
         record("Hermes init installs standing instructions into SOUL.md")
 
+        hermes_cfg = Path(hermes_env["HERMES_CONFIG"]).read_text(encoding="utf-8")
+        assert "mcp_servers:" in hermes_cfg and "shendu:" in hermes_cfg and "transport: stdio" in hermes_cfg, "Hermes MCP server not registered"
+        record("Hermes init registers the Shendu MCP server in config.yaml")
+
         dsh_patch = bridge_home / "profiles" / "desktop" / "cordis.patch.yml"
         dsh_patch.parent.mkdir(parents=True, exist_ok=True)
         dsh_patch.write_text("- id: llm-pi-ai\n  name: \"@deepseek-ai/dsh-llm-pi-ai\"\n  config:\n    providers: {}\n", encoding="utf-8")

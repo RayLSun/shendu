@@ -85,6 +85,15 @@ func InstallHermesHooks(configPath, agentName, executable string, dryRun bool) (
 	}
 	result.Changed = result.Changed || removed
 
+	// Hermes has no MCP CLI; its servers live in the same file, so register
+	// the Shendu tools here or the standing instructions name tools the
+	// agent cannot see.
+	mcpChanged, err := upsertHermesMCP(root, executable, agentName)
+	if err != nil {
+		return result, err
+	}
+	result.Changed = result.Changed || mcpChanged
+
 	encoded, err := yaml.Marshal(&document)
 	if err != nil {
 		return result, err
@@ -315,4 +324,63 @@ func atomicReplace(path string, data []byte, mode os.FileMode) error {
 		return err
 	}
 	return nil
+}
+
+// upsertHermesMCP registers the Shendu stdio server under mcp_servers,
+// preserving every user server. Idempotent.
+func upsertHermesMCP(root *yaml.Node, executable, agentName string) (bool, error) {
+	servers, err := ensureMapping(root, "mcp_servers")
+	if err != nil {
+		return false, err
+	}
+	desired := map[string][]*yaml.Node{
+		"command":   {{Kind: yaml.ScalarNode, Tag: "!!str", Value: executable}},
+		"transport": {{Kind: yaml.ScalarNode, Tag: "!!str", Value: "stdio"}},
+	}
+	entry, err := mappingValue(servers, "shendu")
+	if err != nil {
+		return false, err
+	}
+	changed := false
+	if entry == nil {
+		entry = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		appendMapping(servers, "shendu", entry)
+		changed = true
+	}
+	if entry.Kind != yaml.MappingNode {
+		return false, errors.New("Hermes config mcp_servers.shendu must be a mapping")
+	}
+	for key, nodes := range desired {
+		current, err := mappingValue(entry, key)
+		if err != nil {
+			return false, err
+		}
+		if current == nil {
+			appendMapping(entry, key, nodes[0])
+			changed = true
+		} else if current.Value != nodes[0].Value {
+			current.Value = nodes[0].Value
+			changed = true
+		}
+	}
+	args := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+	for _, arg := range []string{"mcp", "--agent", agentName} {
+		args.Content = append(args.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: arg})
+	}
+	currentArgs, err := mappingValue(entry, "args")
+	if err != nil {
+		return false, err
+	}
+	if currentArgs == nil {
+		appendMapping(entry, "args", args)
+		changed = true
+	} else {
+		want, _ := yaml.Marshal(args)
+		have, _ := yaml.Marshal(currentArgs)
+		if string(want) != string(have) {
+			*currentArgs = *args
+			changed = true
+		}
+	}
+	return changed, nil
 }

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestNormalizeKindKnowsClaudeAndPi(t *testing.T) {
@@ -135,5 +137,44 @@ func TestStandingInstructionsPathClaudeAndPi(t *testing.T) {
 	}
 	if got := StandingInstructionsPath("pi"); !strings.HasSuffix(got, filepath.Join(".pi", "agent", "AGENTS.md")) {
 		t.Fatalf("pi = %q", got)
+	}
+}
+
+// Hermes has no MCP CLI; its MCP servers live in config.yaml next to the
+// hooks, so installing hooks must also register Shendu there or the standing
+// instructions reference tools the agent does not have.
+func TestInstallHermesHooksRegistersMCPAndPreservesUserServers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	user := "model: deepseek\nmcp_servers:\n  zai-mcp-server:\n    command: npx\n    args:\n      - -y\n      - '@z_ai/mcp-server'\n    transport: stdio\n"
+	if err := os.WriteFile(path, []byte(user), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallHermesHooks(path, "hermes", `D:\Tools\shendu.exe`, false); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(path)
+	var doc struct {
+		MCP map[string]struct {
+			Command   string   `yaml:"command"`
+			Args      []string `yaml:"args"`
+			Transport string   `yaml:"transport"`
+		} `yaml:"mcp_servers"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("config no longer parses: %v\n%s", err, raw)
+	}
+	if len(doc.MCP) != 2 {
+		t.Fatalf("mcp_servers = %v, want user entry plus shendu", doc.MCP)
+	}
+	if doc.MCP["zai-mcp-server"].Command != "npx" {
+		t.Fatalf("user MCP server lost: %v", doc.MCP)
+	}
+	shendu := doc.MCP["shendu"]
+	if shendu.Command != `D:\Tools\shendu.exe` || shendu.Transport != "stdio" || strings.Join(shendu.Args, " ") != "mcp --agent hermes" {
+		t.Fatalf("shendu MCP entry = %+v", shendu)
+	}
+	second, err := InstallHermesHooks(path, "hermes", `D:\Tools\shendu.exe`, false)
+	if err != nil || second.Changed {
+		t.Fatalf("second install must be idempotent: %+v %v", second, err)
 	}
 }

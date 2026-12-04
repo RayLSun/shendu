@@ -155,7 +155,7 @@ func attachNextSteps(detection *Detection, agentName string) {
 	case "hermes-hooks":
 		steps = []NextStep{
 			{Action: "按 Hermes 提示接受神都 hooks（可用 hermes hooks doctor 检查允许列表）", UserAction: true, Verify: observed},
-			{Action: "新建 Hermes 会话并发送一条消息", UserAction: true, Verify: observed},
+			{Action: "新建 Hermes 会话并发送一条消息；MCP 工具已写入 config.yaml，会话启动后自动加载", UserAction: true, Verify: handshake},
 		}
 	case "codex-hooks":
 		steps = []NextStep{
@@ -321,8 +321,8 @@ func detectWithSignalsRaw(agentName, kind string, signals capabilitySignals) Det
 			detection.Level = LevelA
 			detection.Adapter = "hermes-hooks"
 			detection.AutoInstall = true
-			detection.Capabilities = []string{"hooks", "shell"}
-			detection.TransportModes = []string{"hooks", "manual"}
+			detection.Capabilities = []string{"hooks", "mcp", "shell"}
+			detection.TransportModes = []string{"hooks", "mcp", "manual"}
 			detection.AutoCoveredEvents = []string{
 				"session.started",
 				"turn.started",
@@ -332,9 +332,11 @@ func detectWithSignalsRaw(agentName, kind string, signals capabilitySignals) Det
 				"session.ended：Hermes 当前版本的结束 hook 时机不可靠，神都不会安装该 hook",
 				"完整会话正文：只记录结构化任务摘要，完整转录仍需显式导入",
 			}
+			detection.Evidence = append(detection.Evidence, Evidence{Capability: "mcp_config", Available: true, Source: "filesystem", Detail: configPath + " mcp_servers.shendu", Attempted: true, Stage: "config_path_resolution", Reason: "mcp_config_resolved"})
 			detection.Instructions = []string{
 				"首次使用 hooks 时需执行 `hermes --accept-hooks chat`，或设置 HERMES_ACCEPT_HOOKS=1。",
 				"配置或更新 hooks 后，新建 Hermes 会话即可自动记录已验证的 session/turn 生命周期。",
+				"神都 MCP 工具已注册到 config.yaml 的 mcp_servers.shendu，Hermes 重启后可直接调用。",
 			}
 			return detection
 		}
