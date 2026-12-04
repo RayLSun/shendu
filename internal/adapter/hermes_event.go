@@ -20,8 +20,10 @@ type HermesHookInput struct {
 	CWD           string `json:"cwd"`
 	Profile       string `json:"profile"`
 	Extra         struct {
-		SessionID         string `json:"session_id"`
-		TaskID            string `json:"task_id"`
+		SessionID string `json:"session_id"`
+		// ShenduTaskID routes to a Shendu Task. Hermes's own `task_id` (its kanban
+		// task) is deliberately not read: it is not a Shendu id.
+		ShenduTaskID      string `json:"shendu_task_id"`
 		TurnID            string `json:"turn_id"`
 		UserMessage       string `json:"user_message"`
 		AssistantResponse string `json:"assistant_response"`
@@ -48,7 +50,7 @@ func ParseHermesHookInput(data []byte) (HermesHookInput, error) {
 	input.CWD = strings.TrimSpace(input.CWD)
 	input.Profile = strings.TrimSpace(input.Profile)
 	input.Extra.SessionID = strings.TrimSpace(input.Extra.SessionID)
-	input.Extra.TaskID = strings.TrimSpace(input.Extra.TaskID)
+	input.Extra.ShenduTaskID = strings.TrimSpace(input.Extra.ShenduTaskID)
 	input.Extra.TurnID = strings.TrimSpace(input.Extra.TurnID)
 	input.Extra.UserMessage = strings.TrimSpace(input.Extra.UserMessage)
 	input.Extra.AssistantResponse = strings.TrimSpace(input.Extra.AssistantResponse)
@@ -89,7 +91,7 @@ func TranslateHermesHook(eventName string, input HermesHookInput, anchor Project
 	hostID := HostID()
 	payload := map[string]any{}
 	for key, value := range map[string]string{
-		"task_id":            input.Extra.TaskID,
+		"task_id":            input.Extra.ShenduTaskID,
 		"user_message":       input.Extra.UserMessage,
 		"assistant_response": input.Extra.AssistantResponse,
 		"profile":            input.Profile,

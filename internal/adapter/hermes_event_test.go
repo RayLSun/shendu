@@ -14,7 +14,8 @@ func TestTranslateHermesHook(t *testing.T) {
 		"session_id":"session-1",
 		"profile":"default",
 		"extra":{
-			"task_id":"task-external",
+			"task_id":"hermes-own-task",
+			"shendu_task_id":"task-external",
 			"user_message":"继续实现统一接入",
 			"model":"test-model",
 			"platform":"darwin",
@@ -41,6 +42,11 @@ func TestTranslateHermesHook(t *testing.T) {
 	}
 	if first.Source.Adapter != "hermes-hooks" || first.Workspace.ProjectKey != anchor.ProjectKey {
 		t.Fatalf("first event source/workspace = %+v", first)
+	}
+	// Hermes passes its own kanban task id; treating it as a Shendu task id
+	// made every turn 404. Only the explicit shendu_task_id routes to a Task.
+	if first.Payload["task_id"] != "task-external" {
+		t.Fatalf("task routing = %v, want the explicit shendu_task_id", first.Payload["task_id"])
 	}
 
 	input.Extra.AssistantResponse = "已完成"
