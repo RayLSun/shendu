@@ -154,7 +154,7 @@ func attachNextSteps(detection *Detection, agentName string) {
 	switch detection.Adapter {
 	case "hermes-hooks":
 		steps = []NextStep{
-			{Action: "按 Hermes 提示接受神都 hooks（可用 hermes hooks doctor 检查允许列表）", UserAction: true, Verify: observed},
+			{Action: "在真实终端运行一次 `hermes chat`：前台 CLI 会逐条询问是否允许神都的 3 条 hooks，回答 y 后退出；Desktop/gateway 自己永远不会提示", UserAction: true, Verify: "hermes hooks list 中 3 条 hooks 显示已 allowlisted；随后 " + observed},
 			{Action: "新建 Hermes 会话并发送一条消息；MCP 工具已写入 config.yaml，会话启动后自动加载", UserAction: true, Verify: handshake},
 		}
 	case "codex-hooks":
@@ -334,7 +334,7 @@ func detectWithSignalsRaw(agentName, kind string, signals capabilitySignals) Det
 			}
 			detection.Evidence = append(detection.Evidence, Evidence{Capability: "mcp_config", Available: true, Source: "filesystem", Detail: configPath + " mcp_servers.shendu", Attempted: true, Stage: "config_path_resolution", Reason: "mcp_config_resolved"})
 			detection.Instructions = []string{
-				"首次使用 hooks 时需执行 `hermes --accept-hooks chat`，或设置 HERMES_ACCEPT_HOOKS=1。",
+				"Hermes 只在前台 CLI（真实终端里的 `hermes chat`）首次使用时询问是否允许 hooks；Desktop/gateway 不会提示，只会跳过未允许的 hooks。",
 				"配置或更新 hooks 后，新建 Hermes 会话即可自动记录已验证的 session/turn 生命周期。",
 				"神都 MCP 工具已注册到 config.yaml 的 mcp_servers.shendu，Hermes 重启后可直接调用。",
 			}
