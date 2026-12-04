@@ -253,3 +253,27 @@ func TestOnInitializeFiresOncePerHostHandshake(t *testing.T) {
 		t.Fatalf("OnInitialize calls = %d, want 1", calls)
 	}
 }
+
+// MCP requires structuredContent to be a JSON object; several clients
+// (Hermes among them) reject arrays outright, which made task_list unusable.
+func TestTaskListStructuredContentIsAnObject(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"tasks":[]}`))
+	}))
+	defer server.Close()
+	rpc := New(client.New(server.URL, "token"), "test")
+	responses := serveRPC(t, rpc, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"task_list","arguments":{}}}`)
+	result := responses[0]["result"].(map[string]any)
+	if isError, _ := result["isError"].(bool); isError {
+		t.Fatalf("task_list failed: %v", result["content"])
+	}
+	structured, ok := result["structuredContent"].(map[string]any)
+	if !ok {
+		t.Fatalf("structuredContent = %#v, want an object", result["structuredContent"])
+	}
+	if _, ok := structured["tasks"]; !ok {
+		t.Fatalf("structuredContent = %#v, want a tasks key", structured)
+	}
+}

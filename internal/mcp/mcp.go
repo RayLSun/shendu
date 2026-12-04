@@ -15,6 +15,7 @@ import (
 
 	"github.com/RayLSun/shendu/pkg/client"
 	"github.com/RayLSun/shendu/pkg/model"
+	"reflect"
 )
 
 const protocolVersion = "2024-11-05"
@@ -142,7 +143,10 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, error)
 		}
 		return s.Client.SendAgentEvent(ctx, event)
 	case "task_list":
-		return s.Client.ListTasks(ctx)
+		tasks, err := s.Client.ListTasks(ctx)
+		// MCP requires structuredContent to be an object; several clients
+		// reject a bare array.
+		return map[string]any{"tasks": tasks}, err
 	case "task_context":
 		var args struct {
 			TaskID string `json:"task_id"`
@@ -353,9 +357,16 @@ func decodeArgs(raw json.RawMessage, target any) error {
 
 func toolSuccessResult(value any) map[string]any {
 	data, _ := json.MarshalIndent(value, "", "  ")
+	structured := value
+	// structuredContent must be a JSON object per the MCP spec; wrap any
+	// bare list so a new tool cannot reintroduce the task_list bug.
+	switch reflect.ValueOf(value).Kind() {
+	case reflect.Slice, reflect.Array:
+		structured = map[string]any{"items": value}
+	}
 	return map[string]any{
 		"content":           []map[string]string{{"type": "text", "text": string(data)}},
-		"structuredContent": value,
+		"structuredContent": structured,
 	}
 }
 
